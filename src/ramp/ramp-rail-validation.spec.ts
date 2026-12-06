@@ -8,6 +8,7 @@ import {
   buildBankAccountParams,
   buildPayerRules,
   buildReceiverParams,
+  detailsWithBeneficiary,
   extractPaymentInstructions,
   getRampRail,
   railForBankAccountType,
@@ -499,6 +500,36 @@ describe('ramp-rail-validation', () => {
             'Andrés',
           ),
         ).toEqual({ ...details, type: 'ach_cop_bitso', name: 'Andrés' });
+      });
+
+      it('o titular de SPEI e Transfers passa a ser o nome do reenvio', () => {
+        const { details } = buildBankAccountParams(AR, 'Conta', {
+          transfers: TRANSFERS,
+        });
+        expect(
+          bankAccountParamsFromStored(
+            { type: 'transfers_bitso', pixKey: null, details },
+            'Ana Gomez',
+          ),
+        ).toEqual({
+          ...details,
+          beneficiary_name: 'Ana Gomez',
+          type: 'transfers_bitso',
+          name: 'Ana Gomez',
+        });
+      });
+
+      it('detailsWithBeneficiary só troca o titular quando ele existe', () => {
+        expect(
+          detailsWithBeneficiary(
+            { beneficiary_name: 'Fail', spei_clabe: '1' },
+            'Ana',
+          ),
+        ).toEqual({ beneficiary_name: 'Ana', spei_clabe: '1' });
+        expect(
+          detailsWithBeneficiary({ ach_cop_email: 'a@b.co' }, 'Ana'),
+        ).toEqual({ ach_cop_email: 'a@b.co' });
+        expect(detailsWithBeneficiary(null, 'Ana')).toBeNull();
       });
 
       it.each([

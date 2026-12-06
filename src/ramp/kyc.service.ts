@@ -21,6 +21,7 @@ import {
   assertIdDocAllowed,
   bankAccountParamsFromStored,
   buildReceiverParams,
+  detailsWithBeneficiary,
   getRampRail,
   railError,
   resolveKycType,
@@ -283,6 +284,7 @@ export class RampKycService {
     const accountParams = receiver.bankAccounts.map((account) => ({
       localId: account.id,
       params: bankAccountParamsFromStored(account, name),
+      details: detailsWithBeneficiary(account.details, name),
     }));
     if (accountParams.some((account) => account.params === null)) {
       throw railError(
@@ -301,6 +303,7 @@ export class RampKycService {
     const rebuiltAccounts = await Promise.all(
       accountParams.map(async (account) => ({
         localId: account.localId,
+        details: account.details,
         remoteId: (
           await this.blindpay.createBankAccount(created.id, account.params!)
         ).id,
@@ -348,7 +351,11 @@ export class RampKycService {
       for (const account of rebuiltAccounts) {
         await tx.blindPayBankAccount.update({
           where: { id: account.localId },
-          data: { blindpayBankAccountId: account.remoteId },
+          data: {
+            blindpayBankAccountId: account.remoteId,
+            // O titular novo também no banco local (contas não-Pix).
+            ...(account.details != null && { details: account.details }),
+          },
         });
       }
       for (const wallet of rebuiltWallets) {

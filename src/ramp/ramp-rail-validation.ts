@@ -497,9 +497,23 @@ const REQUIRED_DETAIL_KEYS: Record<
 };
 
 /**
+ * O titular das contas SPEI e Transfers é a pessoa do cadastro. No reenvio de
+ * KYC ele passa a ser o nome enviado agora, e não o da tentativa recusada.
+ * `details` sem `beneficiary_name` volta como veio.
+ */
+export function detailsWithBeneficiary<T>(details: T, name: string): T {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    return details;
+  }
+  if (!('beneficiary_name' in details)) return details;
+  return { ...details, beneficiary_name: name };
+}
+
+/**
  * Recria o payload de uma conta salva (reenvio de KYC). Pix é sempre
  * reconstruível — chave ausente segue sem `pix_key`, como sempre foi. Nos
- * outros tipos, `null` quando `details` falta ou está incompleto.
+ * outros tipos, `null` quando `details` falta ou está incompleto. O titular
+ * segue `name` (`detailsWithBeneficiary`).
  */
 export function bankAccountParamsFromStored(
   stored: { type?: string | null; pixKey?: string | null; details?: unknown },
@@ -516,7 +530,10 @@ export function bankAccountParamsFromStored(
   if (!required || !details || typeof details !== 'object') return null;
   if (Array.isArray(details)) return null;
 
-  const record = details as Record<string, unknown>;
+  const record = detailsWithBeneficiary(
+    details as Record<string, unknown>,
+    name,
+  );
   if (required.some((key) => isBlank(record[key]))) return null;
 
   const clean = Object.fromEntries(

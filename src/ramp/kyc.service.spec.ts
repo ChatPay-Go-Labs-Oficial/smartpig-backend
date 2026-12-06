@@ -463,7 +463,7 @@ describe('RampKycService', () => {
       });
     });
 
-    it('recria o customer no país salvo e a conta SPEI a partir de details', async () => {
+    it('recria o customer no país salvo e a conta SPEI a partir de details, com o titular novo', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(MX_RECEIVER);
 
       await service.resubmitReceiver(RESUBMIT_DTO);
@@ -471,14 +471,20 @@ describe('RampKycService', () => {
       expect(mockBlindPay.createReceiver).toHaveBeenCalledWith(
         expect.objectContaining({ country: 'MX', kyc_type: 'standard' }),
       );
+      // O titular salvo era o da tentativa recusada ("Juan Pérez"): a conta
+      // recriada segue o nome reenviado, na BlindPay e no banco local.
       expect(mockBlindPay.createBankAccount).toHaveBeenCalledWith('re_new', {
         ...SPEI_DETAILS,
+        beneficiary_name: 'Maria Silva',
         type: 'spei_bitso',
         name: 'Maria Silva',
       });
       expect(mockPrisma.blindPayBankAccount.update).toHaveBeenCalledWith({
         where: { id: 'ba_1' },
-        data: { blindpayBankAccountId: 'bp_ba_new' },
+        data: {
+          blindpayBankAccountId: 'bp_ba_new',
+          details: { ...SPEI_DETAILS, beneficiary_name: 'Maria Silva' },
+        },
       });
     });
 
