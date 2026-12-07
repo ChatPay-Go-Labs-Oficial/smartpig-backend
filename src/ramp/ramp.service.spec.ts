@@ -4,11 +4,20 @@ import { BlindPayService } from '../blindpay/blindpay.service';
 import { StellarService } from '../wallets/stellar.service';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { Prisma, RampStatus } from '@prisma/client';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma, RampDirection, RampStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RampCapabilitiesService } from './ramp-capabilities.service';
 
 const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
+// Rota liberada por padrão; os testes de rota desligada trocam por um erro.
+const mockCapabilities = {
+  assertAvailable: jest.fn().mockResolvedValue(undefined),
+};
 
 const mockBlindPayService = {
   createReceiver: jest.fn(),
@@ -94,6 +103,7 @@ describe('RampService', () => {
         { provide: PrismaService, useValue: mockPrisma },
         { provide: ConfigService, useValue: mockConfig },
         { provide: NotificationsService, useValue: mockNotifications },
+        { provide: RampCapabilitiesService, useValue: mockCapabilities },
       ],
     }).compile();
 
@@ -415,6 +425,116 @@ describe('RampService', () => {
 
       expect(result.unsignedDelegationXdr).toBe('AAAA...delegation_xdr');
       expect(result.status).toBe(RampStatus.DELEGATION_NEEDED);
+    });
+  });
+
+  describe('rota de rampa desligada', () => {
+    const unavailable = () =>
+      new ForbiddenException({
+        statusCode: 403,
+        code: 'RAMP_ROUTE_UNAVAILABLE',
+        message: 'indisponível',
+      });
+
+    afterEach(() => {
+      mockCapabilities.assertAvailable.mockResolvedValue(undefined);
+    });
+
+    it('createOnramp confere o depósito no país do receiver e não chama a BlindPay', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'r1',
+        country: 'MX',
+      });
+      mockCapabilities.assertAvailable.mockRejectedValue(unavailable());
+
+      await expect(
+        service.createOnramp({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountFiat: 20000,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockCapabilities.assertAvailable).toHaveBeenCalledWith(
+        'u1',
+        'MX',
+        RampDirection.DEPOSIT,
+      );
+      expect(mockBlindPayService.createPayinQuote).not.toHaveBeenCalled();
+      expect(mockBlindPayService.createPayinStellar).not.toHaveBeenCalled();
+    });
+
+    it('getOnrampQuote confere o depósito antes de cotar', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'r1',
+        country: 'AR',
+      });
+      mockCapabilities.assertAvailable.mockRejectedValue(unavailable());
+
+      await expect(
+        service.getOnrampQuote({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountFiat: 2000000,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockCapabilities.assertAvailable).toHaveBeenCalledWith(
+        'u1',
+        'AR',
+        RampDirection.DEPOSIT,
+      );
+      expect(mockBlindPayService.createPayinQuote).not.toHaveBeenCalled();
+    });
+
+    it('createOfframp confere o saque no país da conta de destino', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
+      mockPrisma.blindPayBankAccount.findFirst.mockResolvedValue({
+        id: 'ba1',
+        blindpayBankAccountId: 'bp_ba1',
+        type: 'ach_cop_bitso',
+      });
+      mockCapabilities.assertAvailable.mockRejectedValue(unavailable());
+
+      await expect(
+        service.createOfframp({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          senderWalletAddress: 'GABC',
+          amountUsdc: 10_000_000,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockCapabilities.assertAvailable).toHaveBeenCalledWith(
+        'u1',
+        'CO',
+        RampDirection.WITHDRAW,
+      );
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
+      expect(
+        mockBlindPayService.prepareStellarDelegation,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('getOfframpQuote confere o saque antes de cotar', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
+      mockPrisma.blindPayBankAccount.findFirst.mockResolvedValue({
+        id: 'ba1',
+        blindpayBankAccountId: 'bp_ba1',
+        type: 'pix',
+      });
+      mockCapabilities.assertAvailable.mockRejectedValue(unavailable());
+
+      await expect(
+        service.getOfframpQuote({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          amountUsdc: 10_000_000,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockCapabilities.assertAvailable).toHaveBeenCalledWith(
+        'u1',
+        'BR',
+        RampDirection.WITHDRAW,
+      );
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
     });
   });
 

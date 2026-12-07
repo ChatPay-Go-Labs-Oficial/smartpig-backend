@@ -12,6 +12,8 @@
 export type RampCountry = 'BR' | 'MX' | 'AR' | 'CO';
 export type FiatCurrency = 'BRL' | 'MXN' | 'ARS' | 'COP';
 export type PayinMethod = 'pix' | 'spei' | 'transfers' | 'pse';
+/** Como o saque chega à pessoa, sem o nome do provedor. */
+export type PayoutMethod = 'pix' | 'spei' | 'transfers' | 'ach_cop';
 export type BankAccountType =
   | 'pix'
   | 'spei_bitso'
@@ -27,6 +29,7 @@ export interface RampRail {
   country: RampCountry;
   currency: FiatCurrency;
   payinMethod: PayinMethod;
+  payoutMethod: PayoutMethod;
   bankAccountType: BankAccountType;
   bankDetailsKey: BankDetailsKey;
   payerRules: PayerRulesKind;
@@ -50,6 +53,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     country: 'BR',
     currency: 'BRL',
     payinMethod: 'pix',
+    payoutMethod: 'pix',
     bankAccountType: 'pix',
     bankDetailsKey: 'pixKey',
     payerRules: null,
@@ -60,6 +64,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     country: 'MX',
     currency: 'MXN',
     payinMethod: 'spei',
+    payoutMethod: 'spei',
     bankAccountType: 'spei_bitso',
     bankDetailsKey: 'spei',
     payerRules: null,
@@ -70,6 +75,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     country: 'AR',
     currency: 'ARS',
     payinMethod: 'transfers',
+    payoutMethod: 'transfers',
     bankAccountType: 'transfers_bitso',
     bankDetailsKey: 'transfers',
     payerRules: 'transfers',
@@ -80,6 +86,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     country: 'CO',
     currency: 'COP',
     payinMethod: 'pse',
+    payoutMethod: 'ach_cop',
     bankAccountType: 'ach_cop_bitso',
     bankDetailsKey: 'achCop',
     payerRules: 'pse',

@@ -24,8 +24,9 @@ import type {
   BlindPayPayinQuote,
   CreatePayinQuoteParams,
 } from '../blindpay/dto/blindpay.dto';
-import { Prisma, RampStatus } from '@prisma/client';
+import { Prisma, RampDirection, RampStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { stellarNetwork } from './ramp-network';
 import {
   assertEnhancedFields,
@@ -64,6 +65,7 @@ export class RampService {
     private readonly stellarService: StellarService,
     private readonly config: ConfigService,
     private readonly notifications: NotificationsService,
+    private readonly capabilities: RampCapabilitiesService,
   ) {}
 
   private get network(): 'stellar' | 'stellar_testnet' {
@@ -398,6 +400,11 @@ export class RampService {
       select: { id: true, country: true },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
+    await this.capabilities.assertAvailable(
+      dto.userId,
+      receiver.country,
+      RampDirection.DEPOSIT,
+    );
 
     // Escopado pelo receiver: atribuicao de KYC e destino do cripto tem que
     // sair da mesma conta.
@@ -420,6 +427,11 @@ export class RampService {
       where: { userId: dto.userId },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
+    await this.capabilities.assertAvailable(
+      dto.userId,
+      receiver.country,
+      RampDirection.DEPOSIT,
+    );
 
     const wallet = await this.prisma.blindPayBlockchainWallet.findFirst({
       where: { id: dto.blockchainWalletId, receiverId: receiver.id },
@@ -630,6 +642,11 @@ export class RampService {
       where: { id: dto.bankAccountId, receiverId: receiver.id },
     });
     if (!bankAccount) throw new NotFoundException('Bank account not found');
+    await this.capabilities.assertAvailable(
+      dto.userId,
+      railForBankAccountType(bankAccount.type).country,
+      RampDirection.WITHDRAW,
+    );
 
     return this.blindpay.createPayoutQuote({
       bank_account_id: bankAccount.blindpayBankAccountId,
@@ -656,7 +673,13 @@ export class RampService {
     if (!bankAccount) throw new NotFoundException('Bank account not found');
 
     // A moeda do payout é a da conta de destino (a BlindPay infere pela conta).
-    const fiatCurrency = railForBankAccountType(bankAccount.type).currency;
+    const payoutRail = railForBankAccountType(bankAccount.type);
+    await this.capabilities.assertAvailable(
+      dto.userId,
+      payoutRail.country,
+      RampDirection.WITHDRAW,
+    );
+    const fiatCurrency = payoutRail.currency;
 
     // Create quote
     const quote = await this.blindpay.createPayoutQuote({

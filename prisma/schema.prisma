@@ -52,6 +52,19 @@ enum RampStatus {
   REFUNDED
 }
 
+/// Sentido de uma rota de rampa: depósito (moeda local → dólar digital) ou saque.
+enum RampDirection {
+  DEPOSIT
+  WITHDRAW
+}
+
+/// Estado de uma rota de rampa. RESTRICTED libera só as contas da lista.
+enum RampAvailability {
+  ENABLED
+  DISABLED
+  RESTRICTED
+}
+
 enum EtherfuseKycStatus {
   NOT_STARTED
   PROPOSED
@@ -1013,6 +1026,30 @@ model OfframpTransaction {
   @@index([userId, status])
   @@index([blindpayPayoutId])
   @@map("offramp_transactions")
+}
+
+/// O que cada país oferece em depósito e saque, por provedor. A parte fixa do
+/// país (moeda, trilho, tipo de conta, nível de cadastro) mora no registry de
+/// rails (src/ramp/ramp-rails.ts); aqui fica o que muda sem deploy nem versão
+/// nova do app: o estado e os limites. Sem linha, a rota não existe.
+model RampRouteConfig {
+  id             String           @id @default(cuid())
+  /// País do registry de rails (BR/MX/AR/CO).
+  country        String
+  direction      RampDirection
+  /// Provedor que atende a rota (hoje só "blindpay").
+  provider       String
+  availability   RampAvailability @default(DISABLED)
+  /// Contas (users.id) liberadas quando a rota está RESTRICTED.
+  allowedUserIds String[]         @default([])
+  /// Limites do valor em dólar, por operação.
+  minUsd         Decimal          @db.Decimal(12, 2)
+  maxUsd         Decimal          @db.Decimal(12, 2)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@unique([country, direction, provider])
+  @@map("ramp_route_configs")
 }
 
 // ─────────────────────────────────────────────

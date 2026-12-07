@@ -26,6 +26,7 @@ import { AccountOwnerService } from '../auth/privy/account-owner.service';
 import { PrivyAuthService } from '../auth/privy/privy-auth.service';
 import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
+import { RampCapabilitiesService } from './ramp-capabilities.service';
 import {
   CreateBankAccountDto,
   CreateBlockchainWalletDto,
@@ -62,6 +63,7 @@ export class RampController {
   constructor(
     private readonly rampService: RampService,
     private readonly kycService: RampKycService,
+    private readonly capabilities: RampCapabilitiesService,
     private readonly config: ConfigService,
     private readonly accountOwner: AccountOwnerService,
     private readonly privyAuthService: PrivyAuthService,
@@ -304,6 +306,20 @@ export class RampController {
   ) {
     const userId = await this.assertOwner(user.id, dto.userId);
     return this.rampService.createOnramp({ ...dto, userId });
+  }
+
+  @Get('ramp/capabilities')
+  @ApiOperation({
+    summary: 'Depósito e saque disponíveis em cada país para esta conta',
+    description:
+      'Por país: moeda, se o valor é só em unidades inteiras e, em cada sentido, as rotas configuradas com provedor, método, disponibilidade já resolvida para a conta, limites em dólar e o cadastro exigido. Muda sem versão nova do app.',
+  })
+  async getCapabilities(
+    @Query('userId') userId: string,
+    @CurrentUser() user: { id: string },
+  ) {
+    const ownerId = await this.assertOwner(user.id, userId);
+    return this.capabilities.listForUser(ownerId);
   }
 
   @Get('ramp/transactions')
