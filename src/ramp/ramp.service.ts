@@ -42,6 +42,7 @@ import {
   rowCurrency,
   type FiatAmountInput,
   type PayerRulesInput,
+  type PaymentInstructions,
 } from './ramp-rail-validation';
 import type { RampRail } from './ramp-rails';
 
@@ -868,10 +869,19 @@ export class RampService {
     }
 
     const status = this.mapPayinStatus(bpStatus);
+    // SPEI/Transfers/PSE podem só devolver a instrução de pagamento depois da
+    // criação — o webhook é a primeira chance de gravá-la sem depender de sync.
+    const paymentInstructions = await this.webhookPaymentInstructions(
+      txn,
+      payinId,
+      status,
+    );
+
     await this.prisma.onrampTransaction.update({
       where: { id: txn.id },
       data: {
         status,
+        ...(paymentInstructions ? { paymentInstructions } : {}),
         completedAt: ['COMPLETED', 'FAILED', 'REFUNDED'].includes(status)
           ? new Date()
           : undefined,
@@ -879,6 +889,32 @@ export class RampService {
     });
     this.logger.log(`Onramp ${txn.id} updated to ${status}`);
     await this.notifyRampTransition('onramp', txn, status);
+  }
+
+  /**
+   * Instrução de pagamento a gravar via webhook. Só busca o payin na BlindPay
+   * quando ela ainda não está gravada e o payin não fechou — depois de final
+   * a instrução não tem mais utilidade. Falha na consulta não pode derrubar o
+   * update de status.
+   */
+  private async webhookPaymentInstructions(
+    txn: { fiatCurrency?: string | null; paymentInstructions?: unknown },
+    payinId: string,
+    status: RampStatus,
+  ): Promise<PaymentInstructions | null> {
+    if (txn.paymentInstructions != null || this.isFinal(status)) return null;
+    const rail = findRailForRowCurrency(txn);
+    if (!rail) return null;
+    try {
+      const payin = await this.blindpay.getPayin(payinId);
+      return payin ? extractPaymentInstructions(rail.payinMethod, payin) : null;
+    } catch (err) {
+      this.logger.warn(
+        `Webhook: falha ao buscar instruções do payin ${payinId}`,
+        err,
+      );
+      return null;
+    }
   }
 
   async handlePayoutWebhook(payoutId: string, bpStatus: string) {

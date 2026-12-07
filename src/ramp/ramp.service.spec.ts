@@ -599,6 +599,88 @@ describe('RampService', () => {
       await service.handlePayinWebhook('pi_unknown', 'completed');
       expect(mockPrisma.onrampTransaction.update).not.toHaveBeenCalled();
     });
+
+    it('grava paymentInstructions quando o webhook chega antes da instrução', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        fiatCurrency: 'MXN',
+        paymentInstructions: null,
+      });
+      mockBlindPayService.getPayin.mockResolvedValue({
+        id: 'pi_1',
+        clabe: '646180000000000000',
+      });
+      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayinWebhook('pi_1', 'processing');
+
+      expect(mockBlindPayService.getPayin).toHaveBeenCalledWith('pi_1');
+      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: RampStatus.PROCESSING,
+            paymentInstructions: {
+              method: 'spei',
+              clabe: '646180000000000000',
+            },
+          }),
+        }),
+      );
+    });
+
+    it('não busca instruções quando o payin já fechou', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        fiatCurrency: 'MXN',
+        paymentInstructions: null,
+      });
+      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayinWebhook('pi_1', 'completed');
+
+      expect(mockBlindPayService.getPayin).not.toHaveBeenCalled();
+    });
+
+    it('não busca instruções quando já estão gravadas', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        fiatCurrency: 'MXN',
+        paymentInstructions: { method: 'spei', clabe: '646180000000000000' },
+      });
+      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayinWebhook('pi_1', 'processing');
+
+      expect(mockBlindPayService.getPayin).not.toHaveBeenCalled();
+    });
+
+    it('falha ao buscar o payin não impede o update de status', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        fiatCurrency: 'MXN',
+        paymentInstructions: null,
+      });
+      mockBlindPayService.getPayin.mockRejectedValue(
+        new Error('blindpay down'),
+      );
+      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayinWebhook('pi_1', 'processing');
+
+      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: RampStatus.PROCESSING }),
+        }),
+      );
+    });
   });
 
   describe('handlePayoutWebhook', () => {
