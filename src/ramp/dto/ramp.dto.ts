@@ -18,8 +18,10 @@ import {
 } from 'class-validator';
 import { RAMP_COUNTRIES } from '../ramp-rails';
 import {
+  PROOF_OF_ADDRESS_DOC_TYPES,
   PURPOSES_OF_TRANSACTIONS,
   SOURCE_OF_FUNDS_DOC_TYPES,
+  type ProofOfAddressDocType,
   type PurposeOfTransactions,
   type SourceOfFundsDocType,
 } from '../../blindpay/dto/blindpay.dto';
@@ -230,6 +232,24 @@ export class CreateReceiverDto {
   @IsOptional()
   @IsString()
   purposeOfTransactionsExplanation?: string;
+
+  @ApiProperty({
+    description: 'Tipo do comprovante de endereço (enhanced)',
+    enum: PROOF_OF_ADDRESS_DOC_TYPES,
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(PROOF_OF_ADDRESS_DOC_TYPES)
+  proofOfAddressDocType?: ProofOfAddressDocType;
+
+  /** URL do comprovante — obtain via POST /ramp/upload */
+  @ApiProperty({
+    description: 'Hosted URL do comprovante de endereço (enhanced)',
+    required: false,
+  })
+  @IsOptional()
+  @IsUrl()
+  proofOfAddressDocFile?: string;
 }
 
 /**

@@ -551,11 +551,67 @@ describe('RampKycService', () => {
         sourceOfFundsDocType: 'salary',
         sourceOfFundsDocFile: 'https://files.example.com/doc.pdf',
         purposeOfTransactions: 'personal_or_living_expenses',
+        proofOfAddressDocType: 'UTILITY_BILL',
+        proofOfAddressDocFile: 'https://files.example.com/endereco.pdf',
       });
       expect(mockBlindPay.createReceiver).toHaveBeenCalledTimes(1);
       expect(mockBlindPay.createReceiver).toHaveBeenCalledWith(
-        expect.objectContaining({ country: 'CO', kyc_type: 'enhanced' }),
+        expect.objectContaining({
+          country: 'CO',
+          kyc_type: 'enhanced',
+          proof_of_address_doc_type: 'UTILITY_BILL',
+          proof_of_address_doc_file: 'https://files.example.com/endereco.pdf',
+        }),
       );
+    });
+
+    it('recria a conta ACH COP com o nome e o sobrenome novos', async () => {
+      const ACH_COP_DETAILS = {
+        ach_cop_beneficiary_first_name: 'Fail',
+        ach_cop_beneficiary_last_name: 'Rojas',
+        ach_cop_document_id: '1020304050',
+        ach_cop_document_type: 'CC',
+        ach_cop_email: 'maria@example.com',
+        ach_cop_bank_code: '007',
+        ach_cop_bank_account: '12345678901',
+        account_type: 'saving',
+      };
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        ...REJECTED_RECEIVER,
+        country: 'CO',
+        bankAccounts: [
+          {
+            id: 'ba_1',
+            type: 'ach_cop_bitso',
+            pixKey: null,
+            details: ACH_COP_DETAILS,
+          },
+        ],
+      });
+
+      await service.resubmitReceiver({
+        ...RESUBMIT_DTO,
+        sourceOfFundsDocType: 'salary',
+        sourceOfFundsDocFile: 'https://files.example.com/doc.pdf',
+        purposeOfTransactions: 'protect_wealth',
+        proofOfAddressDocType: 'UTILITY_BILL',
+        proofOfAddressDocFile: 'https://files.example.com/endereco.pdf',
+      });
+
+      const renamed = {
+        ...ACH_COP_DETAILS,
+        ach_cop_beneficiary_first_name: 'Maria',
+        ach_cop_beneficiary_last_name: 'Silva',
+      };
+      expect(mockBlindPay.createBankAccount).toHaveBeenCalledWith('re_new', {
+        ...renamed,
+        type: 'ach_cop_bitso',
+        name: 'Maria Silva',
+      });
+      expect(mockPrisma.blindPayBankAccount.update).toHaveBeenCalledWith({
+        where: { id: 'ba_1' },
+        data: { blindpayBankAccountId: 'bp_ba_new', details: renamed },
+      });
     });
   });
 });

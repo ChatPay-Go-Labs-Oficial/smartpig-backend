@@ -8,6 +8,7 @@ import {
   type SpeiProtocol,
   type SourceOfFundsDocType,
   type PurposeOfTransactions,
+  type ProofOfAddressDocType,
 } from '../blindpay/dto/blindpay.dto';
 import {
   DEFAULT_RAMP_COUNTRY,
@@ -128,6 +129,8 @@ export interface ReceiverInput {
   sourceOfFundsDocFile?: string;
   purposeOfTransactions?: PurposeOfTransactions;
   purposeOfTransactionsExplanation?: string;
+  proofOfAddressDocType?: ProofOfAddressDocType;
+  proofOfAddressDocFile?: string;
 }
 
 function isBlank(value: unknown): boolean {
@@ -165,6 +168,10 @@ export function assertEnhancedFields(
   const required = 'Obrigatório para KYC enhanced.';
   if (isBlank(dto.sourceOfFundsDocType)) fields.sourceOfFundsDocType = required;
   if (isBlank(dto.sourceOfFundsDocFile)) fields.sourceOfFundsDocFile = required;
+  if (isBlank(dto.proofOfAddressDocType))
+    fields.proofOfAddressDocType = required;
+  if (isBlank(dto.proofOfAddressDocFile))
+    fields.proofOfAddressDocFile = required;
   if (isBlank(dto.purposeOfTransactions)) {
     fields.purposeOfTransactions = required;
   } else if (
@@ -177,7 +184,7 @@ export function assertEnhancedFields(
   if (Object.keys(fields).length > 0) {
     throw railError(
       'KYC_ENHANCED_FIELDS_REQUIRED',
-      'Este país exige KYC enhanced. Envie origem dos recursos e finalidade das transações.',
+      'Este país exige KYC enhanced. Envie comprovante de endereço, origem dos recursos e finalidade das transações.',
       fields,
     );
   }
@@ -232,6 +239,8 @@ export function buildReceiverParams(
     source_of_funds_doc_file: dto.sourceOfFundsDocFile,
     purpose_of_transactions: dto.purposeOfTransactions,
     purpose_of_transactions_explanation: dto.purposeOfTransactionsExplanation,
+    proof_of_address_doc_type: dto.proofOfAddressDocType,
+    proof_of_address_doc_file: dto.proofOfAddressDocFile,
   };
 }
 
@@ -496,28 +505,55 @@ const REQUIRED_DETAIL_KEYS: Record<
   ],
 };
 
+/** Nome e sobrenome do reenvio, para o titular da ACH COP. */
+export interface BeneficiaryNameParts {
+  firstName?: string;
+  lastName?: string;
+}
+
 /**
- * O titular das contas SPEI e Transfers é a pessoa do cadastro. No reenvio de
- * KYC ele passa a ser o nome enviado agora, e não o da tentativa recusada.
- * `details` sem `beneficiary_name` volta como veio.
+ * O titular das contas SPEI, Transfers e ACH COP é a pessoa do cadastro. No
+ * reenvio de KYC ele passa a ser o nome enviado agora, e não o da tentativa
+ * recusada. A ACH COP guarda nome e sobrenome separados (`parts`); cada um só
+ * é trocado quando veio preenchido. `details` sem titular volta como veio.
  */
-export function detailsWithBeneficiary<T>(details: T, name: string): T {
+export function detailsWithBeneficiary<T>(
+  details: T,
+  name: string,
+  parts: BeneficiaryNameParts = {},
+): T {
   if (!details || typeof details !== 'object' || Array.isArray(details)) {
     return details;
   }
-  if (!('beneficiary_name' in details)) return details;
-  return { ...details, beneficiary_name: name };
+  const next = { ...details } as Record<string, unknown>;
+  let changed = false;
+  if ('beneficiary_name' in next) {
+    next.beneficiary_name = name;
+    changed = true;
+  }
+  const firstName = parts.firstName?.trim();
+  if (firstName && 'ach_cop_beneficiary_first_name' in next) {
+    next.ach_cop_beneficiary_first_name = firstName;
+    changed = true;
+  }
+  const lastName = parts.lastName?.trim();
+  if (lastName && 'ach_cop_beneficiary_last_name' in next) {
+    next.ach_cop_beneficiary_last_name = lastName;
+    changed = true;
+  }
+  return changed ? (next as T) : details;
 }
 
 /**
  * Recria o payload de uma conta salva (reenvio de KYC). Pix é sempre
  * reconstruível — chave ausente segue sem `pix_key`, como sempre foi. Nos
  * outros tipos, `null` quando `details` falta ou está incompleto. O titular
- * segue `name` (`detailsWithBeneficiary`).
+ * segue `name` e `parts` (`detailsWithBeneficiary`).
  */
 export function bankAccountParamsFromStored(
   stored: { type?: string | null; pixKey?: string | null; details?: unknown },
   name: string,
+  parts: BeneficiaryNameParts = {},
 ): CreateBankAccountParams | null {
   const type = stored.type ?? 'pix';
   if (type === 'pix') {
@@ -533,6 +569,7 @@ export function bankAccountParamsFromStored(
   const record = detailsWithBeneficiary(
     details as Record<string, unknown>,
     name,
+    parts,
   );
   if (required.some((key) => isBlank(record[key]))) return null;
 

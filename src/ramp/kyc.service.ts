@@ -281,10 +281,11 @@ export class RampKycService {
 
     // Confere antes de criar o customer novo: um customer criado e abandonado
     // na BlindPay não tem volta, e o usuário ficaria sem a conta antiga.
+    const nameParts = { firstName: dto.firstName, lastName: dto.lastName };
     const accountParams = receiver.bankAccounts.map((account) => ({
       localId: account.id,
-      params: bankAccountParamsFromStored(account, name),
-      details: detailsWithBeneficiary(account.details, name),
+      params: bankAccountParamsFromStored(account, name, nameParts),
+      details: detailsWithBeneficiary(account.details, name, nameParts),
     }));
     if (accountParams.some((account) => account.params === null)) {
       throw railError(

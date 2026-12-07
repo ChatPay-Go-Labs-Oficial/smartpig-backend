@@ -112,12 +112,14 @@ describe('ramp-rail-validation', () => {
       },
     );
 
-    it('enhanced exige origem dos recursos e finalidade', () => {
+    it('enhanced exige comprovante de endereço, origem dos recursos e finalidade', () => {
       const body = errorOf(() =>
         assertEnhancedFields({ email: 'a@b.co' }, 'enhanced'),
       );
       expect(body.code).toBe('KYC_ENHANCED_FIELDS_REQUIRED');
       expect(Object.keys(body.fields as object).sort()).toEqual([
+        'proofOfAddressDocFile',
+        'proofOfAddressDocType',
         'purposeOfTransactions',
         'sourceOfFundsDocFile',
         'sourceOfFundsDocType',
@@ -130,6 +132,8 @@ describe('ramp-rail-validation', () => {
         sourceOfFundsDocType: 'salary' as const,
         sourceOfFundsDocFile: 'https://files/doc.pdf',
         purposeOfTransactions: 'other' as const,
+        proofOfAddressDocType: 'UTILITY_BILL' as const,
+        proofOfAddressDocFile: 'https://files/endereco.pdf',
       };
       expect(
         errorOf(() => assertEnhancedFields(dto, 'enhanced')).fields,
@@ -181,6 +185,8 @@ describe('ramp-rail-validation', () => {
           sourceOfFundsDocFile: 'https://files/doc.pdf',
           purposeOfTransactions: 'other' as const,
           purposeOfTransactionsExplanation: 'Poupança',
+          proofOfAddressDocType: 'BANK_STATEMENT' as const,
+          proofOfAddressDocFile: 'https://files/endereco.pdf',
           tosId: 'to_1',
         },
         CO,
@@ -199,6 +205,8 @@ describe('ramp-rail-validation', () => {
         source_of_funds_doc_file: 'https://files/doc.pdf',
         purpose_of_transactions: 'other',
         purpose_of_transactions_explanation: 'Poupança',
+        proof_of_address_doc_type: 'BANK_STATEMENT',
+        proof_of_address_doc_file: 'https://files/endereco.pdf',
       });
     });
   });
@@ -530,6 +538,29 @@ describe('ramp-rail-validation', () => {
           detailsWithBeneficiary({ ach_cop_email: 'a@b.co' }, 'Ana'),
         ).toEqual({ ach_cop_email: 'a@b.co' });
         expect(detailsWithBeneficiary(null, 'Ana')).toBeNull();
+      });
+
+      it('detailsWithBeneficiary troca nome e sobrenome da ACH COP quando vieram', () => {
+        const achCop = {
+          ach_cop_beneficiary_first_name: 'Fail',
+          ach_cop_beneficiary_last_name: 'Rojas',
+          ach_cop_bank_account: '123',
+        };
+        expect(
+          detailsWithBeneficiary(achCop, 'Ana Gómez', {
+            firstName: ' Ana ',
+            lastName: 'Gómez',
+          }),
+        ).toEqual({
+          ...achCop,
+          ach_cop_beneficiary_first_name: 'Ana',
+          ach_cop_beneficiary_last_name: 'Gómez',
+        });
+        // Sem nome e sobrenome no reenvio, o titular salvo continua.
+        expect(detailsWithBeneficiary(achCop, 'Ana Gómez')).toBe(achCop);
+        expect(detailsWithBeneficiary(achCop, 'Ana', { firstName: '  ' })).toBe(
+          achCop,
+        );
       });
 
       it.each([

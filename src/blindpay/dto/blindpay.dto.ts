@@ -34,6 +34,16 @@ export const PURPOSES_OF_TRANSACTIONS = [
 ] as const;
 export type PurposeOfTransactions = (typeof PURPOSES_OF_TRANSACTIONS)[number];
 
+/** Tipos do comprovante de endereço (enhanced), conforme a doc da BlindPay. */
+export const PROOF_OF_ADDRESS_DOC_TYPES = [
+  'UTILITY_BILL',
+  'BANK_STATEMENT',
+  'RENTAL_AGREEMENT',
+  'TAX_DOCUMENT',
+  'GOVERNMENT_CORRESPONDENCE',
+] as const;
+export type ProofOfAddressDocType = (typeof PROOF_OF_ADDRESS_DOC_TYPES)[number];
+
 // ─── Receivers ───────────────────────────────────────────────────────────────
 
 export interface CreateReceiverParams {
@@ -68,6 +78,8 @@ export interface CreateReceiverParams {
   purpose_of_transactions?: PurposeOfTransactions;
   /** Obrigatório quando purpose_of_transactions = 'other'. */
   purpose_of_transactions_explanation?: string;
+  proof_of_address_doc_type?: ProofOfAddressDocType;
+  proof_of_address_doc_file?: string;
 }
 
 /** Valores de kyc_status devolvidos pela BlindPay. */

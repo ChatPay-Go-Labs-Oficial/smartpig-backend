@@ -689,6 +689,8 @@ describe('RampService', () => {
       sourceOfFundsDocType: 'salary' as const,
       sourceOfFundsDocFile: 'https://files.example.com/doc.pdf',
       purposeOfTransactions: 'personal_or_living_expenses' as const,
+      proofOfAddressDocType: 'UTILITY_BILL' as const,
+      proofOfAddressDocFile: 'https://files.example.com/endereco.pdf',
     };
 
     beforeEach(() => {
