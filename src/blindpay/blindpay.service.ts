@@ -4,12 +4,15 @@ import axios, { AxiosInstance } from 'axios';
 import FormData from 'form-data';
 import { mapBlindPayError } from './blindpay.errors';
 import {
+  BlindPayAnalyzeResult,
+  BlindPayAnalyzeType,
   BlindPayBankAccount,
   BlindPayBlockchainWallet,
   BlindPayPayin,
   BlindPayPayinQuote,
   BlindPayPayout,
   BlindPayPayoutQuote,
+  BlindPayPresignResult,
   BlindPayReceiver,
   BlindPayRfi,
   BlindPayRfiResponseBody,
@@ -123,6 +126,64 @@ export class BlindPayService implements OnModuleInit {
         },
       );
       return data.file_url;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
+  /**
+   * Pré-análise de um arquivo do cadastro, antes do envio. Devolve só um nível
+   * (alto, médio, baixo) e uma frase em inglês. No sandbox, sempre "high".
+   */
+  async analyzeFile(
+    fileBuffer: Buffer,
+    originalName: string,
+    mimeType: string,
+    type: BlindPayAnalyzeType,
+  ): Promise<BlindPayAnalyzeResult> {
+    try {
+      const form = new FormData();
+      form.append('type', type);
+      form.append('file', fileBuffer, {
+        filename: originalName,
+        contentType: mimeType,
+      });
+
+      const apiKey = this.config.getOrThrow<string>('BLINDPAY_API_KEY');
+      const baseUrl = this.config.get<string>(
+        'BLINDPAY_BASE_URL',
+        'https://api.blindpay.com',
+      );
+
+      const { data } = await axios.post<BlindPayAnalyzeResult>(
+        `${baseUrl}/v1/upload/analyze?instance_id=${this.instanceId}`,
+        form,
+        {
+          headers: {
+            ...form.getHeaders(),
+            Authorization: `Bearer ${apiKey}`,
+          },
+          timeout: 30_000,
+        },
+      );
+      return data;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
+  /**
+   * Link temporário (1 hora, fixo) para abrir um arquivo já enviado. Os
+   * arquivos ficam num depósito privado: sem o link, não abrem.
+   */
+  async presignFile(fileUrl: string): Promise<BlindPayPresignResult> {
+    try {
+      const { data } = await this.http.post<BlindPayPresignResult>(
+        '/presign',
+        { file_url: fileUrl },
+        { params: { instance_id: this.instanceId } },
+      );
+      return data;
     } catch (err) {
       mapBlindPayError(err);
     }

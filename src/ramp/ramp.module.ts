@@ -25,8 +25,9 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RampTransitionsService,
     RampWebhookEventsService,
   ],
-  // A conciliação (jobs) confere depósito e saque pelas rotas neutras.
-  exports: [RampOrdersService],
+  // A conciliação (jobs) confere depósito e saque pelas rotas neutras; o
+  // lembrete do pedido de informação (jobs) usa o serviço do cadastro.
+  exports: [RampOrdersService, RampKycService],
   controllers: [
     RampController,
     RampOrdersController,

@@ -10,10 +10,20 @@ import { PrismaService } from '../infra/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
 import type {
+  BlindPayAnalyzeType,
   BlindPayRfi,
   BlindPayKycStatusValue,
+  BlindPayReceiver,
 } from '../blindpay/dto/blindpay.dto';
 import { CreateReceiverDto } from './dto/ramp.dto';
+import { kycRejectionOf } from './kyc-rejection';
+import type { KycAnalyzeKind, KycFileItem } from './kyc-files';
+import {
+  kycNotificationCopy,
+  type KycCopyInput,
+  type KycNotificationType,
+} from './kyc-notification-copy';
+import { DEFAULT_RAMP_COUNTRY, findRampRail, RAMP_RAILS } from './ramp-rails';
 import { validateRfiResponse } from './rfi-validation';
 import { stellarNetwork } from './ramp-network';
 import {
@@ -40,6 +50,51 @@ const STATUS_MAP: Record<BlindPayKycStatusValue, BlindPayKycStatus> = {
   compliance_request: BlindPayKycStatus.COMPLIANCE_REQUEST,
   approved_rfi: BlindPayKycStatus.APPROVED_RFI,
 };
+
+/** Lembrete do pedido de informação: 3 dias antes do prazo, a partir das 9h no fuso do país. */
+const REMINDER_DAYS_BEFORE = 3;
+const REMINDER_HOUR = 9;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** O que o app manda para a pré-análise → o tipo da BlindPay. */
+const ANALYZE_TYPE: Record<KycAnalyzeKind, BlindPayAnalyzeType> = {
+  document: 'identity_document',
+  passport: 'passport',
+  selfie: 'selfie',
+  address_proof: 'proof_of_address',
+};
+
+/** Resultado da pré-análise no formato neutro (Figma 41h, 41i e 43v). */
+export type KycPhotoQuality = 'good' | 'attention' | 'risk' | 'unknown';
+const QUALITY: Record<string, KycPhotoQuality> = {
+  high: 'good',
+  medium: 'attention',
+  low: 'risk',
+};
+
+/** Arquivos do cadastro que o app pode abrir → campo no cadastro da BlindPay. */
+const FILE_FIELD: Record<KycFileItem, keyof BlindPayReceiver> = {
+  document_front: 'id_doc_front_file',
+  document_back: 'id_doc_back_file',
+  selfie: 'selfie_file',
+  address_proof: 'proof_of_address_doc_file',
+  source_of_funds: 'source_of_funds_doc_file',
+};
+
+/** O que o aviso de mudança de situação já tem em mãos, para não buscar de novo. */
+interface TransitionContext {
+  warnings: unknown;
+  remote?: BlindPayReceiver | null;
+  /** `undefined`: não buscado ainda. */
+  rfi?: BlindPayRfi | null;
+}
+
+interface ReceiverRef {
+  id: string;
+  userId: string;
+  blindpayReceiverId: string;
+  country: string;
+}
 
 export interface KycStatusResult {
   kycStatus: BlindPayKycStatus;
@@ -97,17 +152,31 @@ export class RampKycService {
       warnings,
       rejectionReason,
     });
+
+    // Só vale gastar a chamada extra quando o status indica RFI aberto. O erro
+    // dela só sobe depois do aviso, para a mudança não ficar sem push.
+    let rfi: BlindPayRfi | null = null;
+    let rfiError: Error | null = null;
+    if (RFI_STATUSES.includes(kycStatus)) {
+      try {
+        rfi = await this.blindpay.getRfi(receiver.blindpayReceiverId);
+        await this.saveRfiDeadline(receiver.id, rfi);
+      } catch (err) {
+        rfiError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
     await this.notifyKycTransition(
-      userId,
-      receiver.blindpayReceiverId,
+      { ...receiver, userId },
       receiver.kycStatus,
       kycStatus,
+      {
+        warnings,
+        remote,
+        // Pedido não lido: avisa sem o prazo, sem tentar de novo.
+        rfi: rfiError ? null : rfi,
+      },
     );
-
-    // Só vale gastar a chamada extra quando o status indica RFI aberto.
-    const rfi = RFI_STATUSES.includes(kycStatus)
-      ? await this.blindpay.getRfi(receiver.blindpayReceiverId)
-      : null;
+    if (rfiError) throw rfiError;
 
     return {
       kycStatus,
@@ -143,6 +212,10 @@ export class RampKycService {
           kycWarnings: data.warnings ?? Prisma.DbNull,
           rejectionReason: data.rejectionReason,
           kycUpdatedAt: new Date(),
+          // O prazo só vale com o pedido de informação aberto.
+          ...(RFI_STATUSES.includes(data.kycStatus)
+            ? {}
+            : { rfiExpiresAt: null }),
         },
       });
 
@@ -165,7 +238,13 @@ export class RampKycService {
   ): Promise<void> {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: { blindpayReceiverId },
-      select: { id: true, userId: true, kycStatus: true },
+      select: {
+        id: true,
+        userId: true,
+        blindpayReceiverId: true,
+        country: true,
+        kycStatus: true,
+      },
     });
     if (!receiver) {
       // Customer criado fora do app, ou já arquivado por um reenvio. Nada a fazer.
@@ -184,40 +263,242 @@ export class RampKycService {
           ? this.extractReason(warnings)
           : null,
     });
-    await this.notifyKycTransition(
-      receiver.userId,
-      blindpayReceiverId,
-      receiver.kycStatus,
-      kycStatus,
-    );
+    await this.notifyKycTransition(receiver, receiver.kycStatus, kycStatus, {
+      warnings,
+    });
   }
 
   /**
-   * Push de aprovação/recusa, só na transição e depois de gravar. O webhook e o
-   * poll do app podem ver a mesma mudança; o dedupeKey leva o id do customer
-   * na BlindPay, então um reenvio (customer novo) recusado de novo também avisa.
+   * Avisos do cadastro no celular (Figma 43x e 43y), só na transição e depois
+   * de gravar. O webhook e o poll do app podem ver a mesma mudança; o
+   * dedupeKey leva o id do customer na BlindPay, então um reenvio (customer
+   * novo) recusado de novo também avisa.
+   *
+   * - Aprovado.
+   * - Recusado: "ação necessária" quando só alguns itens voltam (diz qual,
+   *   se for um só); "não aprovado" sem reenvio ou com motivo desconhecido.
+   *   Os dois dividem a chave: uma recusa, um aviso.
+   * - Pedido de informação aberto: com o prazo; a chave leva o id do pedido.
    */
   private async notifyKycTransition(
-    userId: string,
-    blindpayReceiverId: string,
+    receiver: ReceiverRef,
     previous: BlindPayKycStatus | undefined,
     next: BlindPayKycStatus,
+    ctx: TransitionContext,
   ): Promise<void> {
     if (previous === next) return;
-    const type =
-      next === BlindPayKycStatus.APPROVED
-        ? 'KYC_APPROVED'
-        : next === BlindPayKycStatus.REJECTED
-          ? 'KYC_REJECTED'
-          : null;
-    if (!type) return;
+    const bpId = receiver.blindpayReceiverId;
 
+    if (next === BlindPayKycStatus.APPROVED) {
+      await this.notifyKyc(receiver, 'KYC_APPROVED', `kyc:${bpId}:${next}`, {});
+      return;
+    }
+
+    if (next === BlindPayKycStatus.REJECTED) {
+      const rejection = kycRejectionOf(ctx.warnings, receiver.country);
+      if (rejection.type !== 'fix') {
+        await this.notifyKyc(
+          receiver,
+          'KYC_REJECTED',
+          `kyc:${bpId}:${next}`,
+          {},
+        );
+        return;
+      }
+      const needsDocName =
+        rejection.fixes.length === 1 && rejection.fixes[0].item === 'document';
+      const remote =
+        ctx.remote ??
+        (needsDocName ? await this.fetchReceiverQuietly(bpId) : null);
+      await this.notifyKyc(
+        receiver,
+        'KYC_ACTION_REQUIRED',
+        `kyc:${bpId}:${next}`,
+        { fixes: rejection.fixes, docType: remote?.id_doc_type ?? null },
+      );
+      return;
+    }
+
+    if (
+      RFI_STATUSES.includes(next) &&
+      !(previous && RFI_STATUSES.includes(previous))
+    ) {
+      let rfi = ctx.rfi;
+      if (rfi === undefined) {
+        try {
+          rfi = await this.blindpay.getRfi(bpId);
+          await this.saveRfiDeadline(receiver.id, rfi);
+        } catch (err) {
+          this.logger.warn(
+            `Pedido de informação de ${bpId} não lido: ${errorMessage(err)}`,
+          );
+          rfi = null;
+        }
+      }
+      await this.notifyKyc(
+        receiver,
+        'KYC_INFO_REQUESTED',
+        `kyc:${bpId}:RFI:${rfi?.id ?? next}`,
+        { deadline: parseDate(rfi?.expires_at) },
+      );
+    }
+  }
+
+  /** Um aviso do cadastro, com o texto no idioma do aparelho. */
+  private async notifyKyc(
+    receiver: ReceiverRef,
+    type: KycNotificationType,
+    dedupeKey: string,
+    extra: Pick<KycCopyInput, 'fixes' | 'docType' | 'deadline'>,
+  ): Promise<void> {
+    const rail =
+      findRampRail(receiver.country) ?? RAMP_RAILS[DEFAULT_RAMP_COUNTRY];
+    const input: KycCopyInput = {
+      country: rail.country,
+      timeZone: rail.timeZone,
+      ...extra,
+    };
     await this.notifications.notify({
-      userId,
+      userId: receiver.userId,
       type,
-      dedupeKey: `kyc:${blindpayReceiverId}:${next}`,
-      data: { blindpayReceiverId },
+      dedupeKey,
+      data: { blindpayReceiverId: receiver.blindpayReceiverId },
+      localized: (language) => kycNotificationCopy(type, input, language),
     });
+  }
+
+  /** O nome do documento no aviso é um detalhe: sem ele, "do documento". */
+  private async fetchReceiverQuietly(
+    blindpayReceiverId: string,
+  ): Promise<BlindPayReceiver | null> {
+    try {
+      return await this.blindpay.getReceiver(blindpayReceiverId);
+    } catch (err) {
+      this.logger.warn(
+        `Cadastro ${blindpayReceiverId} não lido para o aviso: ${errorMessage(err)}`,
+      );
+      return null;
+    }
+  }
+
+  private async saveRfiDeadline(
+    receiverId: string,
+    rfi: BlindPayRfi | null,
+  ): Promise<void> {
+    const deadline = parseDate(rfi?.expires_at);
+    if (!deadline) return;
+    await this.prisma.blindPayReceiver.update({
+      where: { id: receiverId },
+      data: { rfiExpiresAt: deadline },
+    });
+  }
+
+  // ─── Lembrete do pedido de informação ──────────────────────────────────────
+
+  /**
+   * Lembrete 3 dias antes do prazo do pedido de informação, a partir das 9h no
+   * fuso do país, se ainda não houver resposta. Roda de hora em hora; a chave
+   * do aviso garante um lembrete por pedido. Devolve quantos foram avisados.
+   */
+  async sendRfiReminders(now = new Date()): Promise<number> {
+    const due = await this.prisma.blindPayReceiver.findMany({
+      where: {
+        kycStatus: { in: RFI_STATUSES },
+        rfiExpiresAt: {
+          gt: now,
+          lte: new Date(now.getTime() + (REMINDER_DAYS_BEFORE + 1) * DAY_MS),
+        },
+      },
+      select: {
+        id: true,
+        userId: true,
+        blindpayReceiverId: true,
+        country: true,
+        rfiExpiresAt: true,
+      },
+    });
+
+    let sent = 0;
+    for (const receiver of due) {
+      const rail =
+        findRampRail(receiver.country) ?? RAMP_RAILS[DEFAULT_RAMP_COUNTRY];
+      if (!isReminderTime(now, receiver.rfiExpiresAt!, rail.timeZone)) continue;
+
+      let rfi: BlindPayRfi | null;
+      try {
+        rfi = await this.blindpay.getRfi(receiver.blindpayReceiverId);
+      } catch (err) {
+        this.logger.warn(
+          `Lembrete de ${receiver.blindpayReceiverId}: pedido não lido: ${errorMessage(err)}`,
+        );
+        continue;
+      }
+      // Já respondido (pelo app ou pelo painel) ou encerrado: sem lembrete.
+      if (!rfi || rfi.status !== 'pending') continue;
+      const deadline = parseDate(rfi.expires_at);
+      if (!deadline) continue;
+      if (deadline.getTime() !== receiver.rfiExpiresAt!.getTime()) {
+        await this.saveRfiDeadline(receiver.id, rfi);
+        if (!isReminderTime(now, deadline, rail.timeZone)) continue;
+      }
+
+      await this.notifyKyc(
+        receiver,
+        'KYC_INFO_REMINDER',
+        `kyc:${receiver.blindpayReceiverId}:RFI_REMINDER:${rfi.id}`,
+        { deadline },
+      );
+      sent++;
+    }
+    return sent;
+  }
+
+  // ─── Pré-análise e arquivos enviados ───────────────────────────────────────
+
+  /**
+   * Pré-análise de uma foto (ou PDF) antes do envio (Figma 41g a 41i, 43v). A
+   * BlindPay devolve só um nível; a frase em inglês não sai daqui. A foto não
+   * é guardada. Qualquer falha vira `unknown` e o app segue sem bloquear.
+   */
+  async analyzeFile(
+    file: { buffer: Buffer; originalname: string; mimetype: string },
+    kind: KycAnalyzeKind,
+  ): Promise<{ quality: KycPhotoQuality }> {
+    try {
+      const result = await this.blindpay.analyzeFile(
+        file.buffer,
+        file.originalname,
+        file.mimetype,
+        ANALYZE_TYPE[kind],
+      );
+      return { quality: QUALITY[result?.approval_rate] ?? 'unknown' };
+    } catch (err) {
+      this.logger.warn(`Pré-análise (${kind}) falhou: ${errorMessage(err)}`);
+      return { quality: 'unknown' };
+    }
+  }
+
+  /**
+   * Link temporário (1 hora) para abrir um arquivo do próprio cadastro (Figma
+   * 43c, 43r, 42f e 42b). O endereço do arquivo vem do cadastro da pessoa na
+   * BlindPay, nunca do app; nada é guardado aqui.
+   */
+  async fileLink(
+    userId: string,
+    item: KycFileItem,
+  ): Promise<{ url: string; expiresAt: string }> {
+    const receiver = await this.requireReceiver(userId);
+    const remote = await this.blindpay.getReceiver(receiver.blindpayReceiverId);
+    const fileUrl = remote[FILE_FIELD[item]];
+    if (typeof fileUrl !== 'string' || !fileUrl) {
+      throw new NotFoundException({
+        statusCode: 404,
+        code: 'KYC_FILE_NOT_FOUND',
+        message: 'Este arquivo não faz parte do cadastro.',
+      });
+    }
+    const signed = await this.blindpay.presignFile(fileUrl);
+    return { url: signed.file_url, expiresAt: signed.expires_at };
   }
 
   // ─── Reenvio após rejeição ─────────────────────────────────────────────────
@@ -346,6 +627,7 @@ export class RampKycService {
           kycWarnings: Prisma.DbNull,
           rejectionReason: null,
           kycUpdatedAt: new Date(),
+          rfiExpiresAt: null,
         },
       });
 
@@ -422,6 +704,7 @@ export class RampKycService {
         kycStatus: BlindPayKycStatus.VERIFYING,
         rejectionReason: null,
         kycUpdatedAt: new Date(),
+        rfiExpiresAt: null,
       },
     });
 
@@ -477,4 +760,53 @@ export class RampKycService {
 
     return messages.length > 0 ? messages.join(' ') : null;
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** "2026-12-23" no fuso dado. */
+function localDate(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone,
+  }).format(date);
+}
+
+function localHour(date: Date, timeZone: string): number {
+  return Number(
+    new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      hourCycle: 'h23',
+      timeZone,
+    }).format(date),
+  );
+}
+
+/**
+ * Dia do lembrete: 3 dias de calendário antes do dia do prazo, no fuso do
+ * país, a partir das 9h. Prazo em 26/12 → lembrete em 23/12, às 9h.
+ */
+export function isReminderTime(
+  now: Date,
+  deadline: Date,
+  timeZone: string,
+): boolean {
+  const [y, m, d] = localDate(deadline, timeZone).split('-').map(Number);
+  const reminderDay = new Date(Date.UTC(y, m - 1, d - REMINDER_DAYS_BEFORE))
+    .toISOString()
+    .slice(0, 10);
+  return (
+    localDate(now, timeZone) === reminderDay &&
+    localHour(now, timeZone) >= REMINDER_HOUR
+  );
 }

@@ -107,3 +107,28 @@ describe('PushDevicesService.remove', () => {
     await expect(service.remove('user-a', TOKEN)).resolves.toBeUndefined();
   });
 });
+
+describe('PushDevicesService.register com idioma', () => {
+  it('guarda o idioma mandado pelo app', async () => {
+    const { service, prisma } = createService();
+
+    await service.register('user-a', {
+      token: TOKEN,
+      platform: 'android',
+      language: 'es',
+    });
+
+    const args = prisma.pushDevice.upsert.mock.calls[0][0];
+    expect(args.create).toEqual(expect.objectContaining({ language: 'es' }));
+    expect(args.update).toEqual(expect.objectContaining({ language: 'es' }));
+  });
+
+  it('sem idioma (app antigo), mantém o que estava guardado', async () => {
+    const { service, prisma } = createService();
+
+    await service.register('user-a', { token: TOKEN, platform: 'ios' });
+
+    const args = prisma.pushDevice.upsert.mock.calls[0][0];
+    expect(args.update).not.toHaveProperty('language');
+  });
+});

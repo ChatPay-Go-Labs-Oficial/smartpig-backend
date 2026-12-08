@@ -109,6 +109,32 @@ export interface BlindPayReceiver {
    */
   kyc_warnings?: unknown;
   fraud_warnings?: unknown;
+  /** Endereços dos arquivos do cadastro (privados: abrem só pelo presign). */
+  id_doc_type?: string | null;
+  id_doc_front_file?: string | null;
+  id_doc_back_file?: string | null;
+  selfie_file?: string | null;
+  proof_of_address_doc_file?: string | null;
+  source_of_funds_doc_file?: string | null;
+}
+
+/** Tipos de arquivo da pré-análise (`POST /v1/upload/analyze`). */
+export type BlindPayAnalyzeType =
+  | 'identity_document'
+  | 'passport'
+  | 'selfie'
+  | 'proof_of_address';
+
+/** Resultado da pré-análise: um sinal, não decide o cadastro. */
+export interface BlindPayAnalyzeResult {
+  approval_rate: 'low' | 'medium' | 'high';
+  /** Frase curta em inglês. Não vai para o app. */
+  description?: string;
+}
+
+export interface BlindPayPresignResult {
+  file_url: string;
+  expires_at: string;
 }
 
 // ─── RFI (Request for Information) ────────────────────────────────────────────

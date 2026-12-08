@@ -219,3 +219,93 @@ describe('RampController — avisos da BlindPay', () => {
     expect(webhookEvents.claim).not.toHaveBeenCalled();
   });
 });
+
+describe('RampController — itens do cadastro', () => {
+  function kycHarness() {
+    const kycService = {
+      analyzeFile: jest.fn().mockResolvedValue({ quality: 'good' }),
+      fileLink: jest.fn().mockResolvedValue({
+        url: 'https://signed/selfie.jpg',
+        expiresAt: '2026-12-08T13:00:00.000Z',
+      }),
+    };
+    const accountOwner = {
+      assertOwnership: jest.fn().mockResolvedValue('user_1'),
+    };
+    const privyAuthService = {
+      getStellarWalletAddresses: jest.fn().mockResolvedValue(['GABC']),
+    };
+    const controller = new RampController(
+      {} as any,
+      kycService as any,
+      {} as any,
+      { get: jest.fn() } as any,
+      accountOwner as any,
+      privyAuthService as any,
+      {} as any,
+    );
+    return { controller, kycService, accountOwner };
+  }
+
+  const file = (overrides: Partial<Express.Multer.File> = {}) =>
+    ({
+      buffer: Buffer.from('foto'),
+      size: 4,
+      originalname: 'frente.jpg',
+      mimetype: 'image/jpeg',
+      ...overrides,
+    }) as Express.Multer.File;
+
+  it('pré-análise repassa a foto e o tipo', async () => {
+    const { controller, kycService } = kycHarness();
+    const photo = file();
+
+    await expect(
+      controller.analyzeKycFile(photo, { kind: 'document' }),
+    ).resolves.toEqual({ quality: 'good' });
+    expect(kycService.analyzeFile).toHaveBeenCalledWith(photo, 'document');
+  });
+
+  it('pré-análise recusa arquivo ausente, grande ou de outro tipo', () => {
+    const { controller, kycService } = kycHarness();
+    const code = (f: Express.Multer.File | undefined) => {
+      try {
+        void controller.analyzeKycFile(f as any, { kind: 'selfie' });
+        return null;
+      } catch (err) {
+        return (err as { response: { code: string } }).response.code;
+      }
+    };
+
+    expect(code(undefined)).toBe('UPLOAD_MISSING_FILE');
+    expect(code(file({ size: 3 * 1024 * 1024 + 1 }))).toBe('UPLOAD_TOO_LARGE');
+    expect(code(file({ mimetype: 'image/gif' }))).toBe('UPLOAD_BAD_TYPE');
+    expect(kycService.analyzeFile).not.toHaveBeenCalled();
+  });
+
+  it('link da foto: só do cadastro de quem pede', async () => {
+    const { controller, kycService, accountOwner } = kycHarness();
+
+    await expect(
+      controller.getKycFileLink('selfie', 'user_1', { id: 'privy_1' }),
+    ).resolves.toEqual({
+      url: 'https://signed/selfie.jpg',
+      expiresAt: '2026-12-08T13:00:00.000Z',
+    });
+    expect(accountOwner.assertOwnership).toHaveBeenCalledWith(
+      ['GABC'],
+      'user_1',
+    );
+    expect(kycService.fileLink).toHaveBeenCalledWith('user_1', 'selfie');
+  });
+
+  it('link da foto: item fora da lista é recusado antes de tudo', async () => {
+    const { controller, kycService, accountOwner } = kycHarness();
+
+    await expect(
+      controller.getKycFileLink('../../etc', 'user_1', { id: 'privy_1' }),
+    ).rejects.toMatchObject({ response: { code: 'KYC_FILE_BAD_ITEM' } });
+    expect(accountOwner.assertOwnership).not.toHaveBeenCalled();
+    expect(kycService.fileLink).not.toHaveBeenCalled();
+  });
+});

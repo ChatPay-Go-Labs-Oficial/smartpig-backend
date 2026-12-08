@@ -26,11 +26,13 @@ import { AccountOwnerService } from '../auth/privy/account-owner.service';
 import { PrivyAuthService } from '../auth/privy/privy-auth.service';
 import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
+import { KYC_FILE_ITEMS, type KycFileItem } from './kyc-files';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { RampWebhookEventsService } from './ramp-webhook-events.service';
 import type { RampStatus } from '@prisma/client';
 import { toLegacyRampStatus } from './ramp-status';
 import {
+  AnalyzeKycFileDto,
   CreateBankAccountDto,
   CreateBlockchainWalletDto,
   CreateOfframpDto,
@@ -123,34 +125,42 @@ export class RampController {
     },
   })
   uploadKycFile(@UploadedFile() file: Express.Multer.File) {
-    // Sem esses guards, um request sem arquivo estoura TypeError em `file.buffer`
-    // e vira 500. Os limites são os mesmos que a BlindPay aplica — falhar aqui
-    // poupa o round-trip e devolve uma mensagem que o usuário entende.
-    if (!file?.buffer?.length) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'UPLOAD_MISSING_FILE',
-        message: 'Nenhum arquivo foi enviado no campo "file".',
-      });
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'UPLOAD_TOO_LARGE',
-        message: `O arquivo excede o limite de ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`,
-      });
-    }
-    if (!ALLOWED_UPLOAD_MIMES.includes(file.mimetype)) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'UPLOAD_BAD_TYPE',
-        message: 'Formato não aceito. Envie uma imagem JPG ou PNG, ou um PDF.',
-      });
-    }
-
+    assertKycFile(file);
     return this.rampService
       .uploadKycFile(file.buffer, file.originalname, file.mimetype)
       .then((url) => ({ url }));
+  }
+
+  /**
+   * Pré-análise de uma foto do cadastro antes do envio. Devolve só o nível
+   * (`good`, `attention`, `risk` ou `unknown`); a foto não é guardada.
+   */
+  @Post('ramp/upload/analyze')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiOperation({
+    summary: 'Pre-check a KYC photo',
+    description:
+      'Asks BlindPay how likely the photo is to be accepted. Returns quality good, attention or risk; unknown when the check fails (the app must not block on it). The file is not stored.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        kind: {
+          type: 'string',
+          enum: ['document', 'passport', 'selfie', 'address_proof'],
+        },
+      },
+    },
+  })
+  analyzeKycFile(
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: AnalyzeKycFileDto,
+  ) {
+    assertKycFile(file);
+    return this.kycService.analyzeFile(file, dto.kind);
   }
 
   // ─── Receiver ───────────────────────────────────────────────────────────────
@@ -211,6 +221,28 @@ export class RampController {
   ) {
     const userId = await this.assertOwner(user.id, dto.userId);
     return this.kycService.resubmitReceiver({ ...dto, userId });
+  }
+
+  @Get('ramp/receiver/files/:item')
+  @ApiOperation({
+    summary: 'Temporary link to a file of the own KYC',
+    description:
+      'item: document_front, document_back, selfie, address_proof or source_of_funds. The file address comes from the customer at BlindPay, never from the app. The link lasts 1 hour. 404 KYC_FILE_NOT_FOUND when the KYC has no such file.',
+  })
+  async getKycFileLink(
+    @Param('item') item: string,
+    @Query('userId') userId: string,
+    @CurrentUser() user: { id: string },
+  ) {
+    if (!(KYC_FILE_ITEMS as readonly string[]).includes(item)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'KYC_FILE_BAD_ITEM',
+        message: `Item inválido. Use um destes: ${KYC_FILE_ITEMS.join(', ')}.`,
+      });
+    }
+    const ownerId = await this.assertOwner(user.id, userId);
+    return this.kycService.fileLink(ownerId, item as KycFileItem);
   }
 
   @Get('ramp/receiver/rfi')
@@ -592,4 +624,34 @@ function legacyStatus<T extends { status: RampStatus }>(
   row: T | null,
 ): T | null {
   return row ? { ...row, status: toLegacyRampStatus(row.status) } : row;
+}
+
+/**
+ * Sem esses guards, um request sem arquivo estoura TypeError em `file.buffer`
+ * e vira 500. Os limites são os mesmos que a BlindPay aplica (menores, no
+ * tamanho) — falhar aqui poupa o round-trip e devolve uma mensagem que o
+ * usuário entende.
+ */
+function assertKycFile(file: Express.Multer.File | undefined): void {
+  if (!file?.buffer?.length) {
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'UPLOAD_MISSING_FILE',
+      message: 'Nenhum arquivo foi enviado no campo "file".',
+    });
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'UPLOAD_TOO_LARGE',
+      message: `O arquivo excede o limite de ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`,
+    });
+  }
+  if (!ALLOWED_UPLOAD_MIMES.includes(file.mimetype)) {
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'UPLOAD_BAD_TYPE',
+      message: 'Formato não aceito. Envie uma imagem JPG ou PNG, ou um PDF.',
+    });
+  }
 }

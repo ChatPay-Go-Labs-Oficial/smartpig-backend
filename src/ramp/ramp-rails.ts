@@ -38,6 +38,8 @@ export interface RampRail {
    * 100 em MXN/ARS/COP (`request_amount_must_be_a_whole_currency_unit`).
    */
   wholeUnitOnly: boolean;
+  /** Fuso do país: data do prazo nos avisos e hora do lembrete (9h). */
+  timeZone: string;
   kyc: {
     /** País de alto risco: pessoa física só passa com kyc_type 'enhanced'. */
     individualRequiresEnhanced: boolean;
@@ -58,6 +60,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     bankDetailsKey: 'pixKey',
     payerRules: null,
     wholeUnitOnly: false,
+    timeZone: 'America/Sao_Paulo',
     kyc: { individualRequiresEnhanced: false, disallowedIdDocTypes: [] },
   },
   MX: {
@@ -69,6 +72,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     bankDetailsKey: 'spei',
     payerRules: null,
     wholeUnitOnly: true,
+    timeZone: 'America/Mexico_City',
     kyc: { individualRequiresEnhanced: false, disallowedIdDocTypes: [] },
   },
   AR: {
@@ -80,6 +84,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     bankDetailsKey: 'transfers',
     payerRules: 'transfers',
     wholeUnitOnly: true,
+    timeZone: 'America/Argentina/Buenos_Aires',
     kyc: { individualRequiresEnhanced: false, disallowedIdDocTypes: [] },
   },
   CO: {
@@ -91,6 +96,7 @@ export const RAMP_RAILS: Readonly<Record<RampCountry, RampRail>> = {
     bankDetailsKey: 'achCop',
     payerRules: 'pse',
     wholeUnitOnly: true,
+    timeZone: 'America/Bogota',
     kyc: {
       individualRequiresEnhanced: true,
       disallowedIdDocTypes: ['DRIVERS'],

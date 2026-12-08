@@ -19,6 +19,7 @@ import { PushReceiptsJob } from './push-receipts.job';
 import { IncomingPaymentsJob } from './incoming-payments.job';
 import { HorizonPaymentsClient } from './horizon-payments.client';
 import { RampReconciliationJob } from './ramp-reconciliation.job';
+import { KycReminderJob } from './kyc-reminder.job';
 import { RampModule } from '../ramp/ramp.module';
 
 @Module({
@@ -46,6 +47,7 @@ import { RampModule } from '../ramp/ramp.module';
     IncomingPaymentsJob,
     HorizonPaymentsClient,
     RampReconciliationJob,
+    KycReminderJob,
   ],
 })
 export class JobsModule {}

@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BlindPayKycStatus } from '@prisma/client';
-import { RampKycService } from './kyc.service';
+import { isReminderTime, RampKycService } from './kyc.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -11,6 +11,8 @@ const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
 
 const mockBlindPay = {
   getReceiver: jest.fn(),
+  analyzeFile: jest.fn(),
+  presignFile: jest.fn(),
   getRfi: jest.fn(),
   submitRfi: jest.fn(),
   createReceiver: jest.fn(),
@@ -19,7 +21,11 @@ const mockBlindPay = {
 };
 
 const mockPrisma = {
-  blindPayReceiver: { findUnique: jest.fn(), update: jest.fn() },
+  blindPayReceiver: {
+    findUnique: jest.fn(),
+    findMany: jest.fn(),
+    update: jest.fn(),
+  },
   blindPayBankAccount: { update: jest.fn() },
   blindPayBlockchainWallet: { update: jest.fn() },
   blindPayKycAttempt: { create: jest.fn() },
@@ -37,6 +43,7 @@ const REJECTED_RECEIVER = {
   id: 'loc_1',
   userId: 'user_1',
   blindpayReceiverId: 're_old',
+  country: 'BR',
   name: 'Maria Silva',
   taxId: '12345678900',
   tosId: 'to_abc',
@@ -86,6 +93,7 @@ describe('RampKycService', () => {
         id: 'loc_1',
         userId: 'user_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
         kycStatus: BlindPayKycStatus.VERIFYING,
       });
       mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'rejected' });
@@ -105,6 +113,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
       mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
 
@@ -122,6 +131,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
       mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'verifying' });
 
@@ -134,6 +144,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
       mockBlindPay.getReceiver.mockResolvedValue({
         kyc_status: 'rejected',
@@ -152,6 +163,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
       mockBlindPay.getReceiver.mockResolvedValue({
         kyc_status: 'compliance_request',
@@ -167,6 +179,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
       mockBlindPay.getReceiver.mockResolvedValue({
         kyc_status: 'something_new',
@@ -306,6 +319,7 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         blindpayReceiverId: 're_1',
+        country: 'BR',
       });
     });
 
@@ -376,6 +390,8 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
       });
 
       await service.applyWebhookStatus('re_1', 'approved', null);
@@ -390,6 +406,8 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
         kycStatus: BlindPayKycStatus.VERIFYING,
       });
 
@@ -411,6 +429,8 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
         kycStatus: BlindPayKycStatus.APPROVED,
       });
 
@@ -423,10 +443,12 @@ describe('RampKycService', () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
         kycStatus: BlindPayKycStatus.VERIFYING,
       });
 
-      await service.applyWebhookStatus('re_1', 'compliance_request', null);
+      await service.applyWebhookStatus('re_1', 'pending_review', null);
 
       expect(mockNotifications.notify).not.toHaveBeenCalled();
     });
@@ -612,6 +634,483 @@ describe('RampKycService', () => {
         where: { id: 'ba_1' },
         data: { blindpayBankAccountId: 'bp_ba_new', details: renamed },
       });
+    });
+  });
+
+  describe('analyzeFile (pré-análise da foto)', () => {
+    const FILE = {
+      buffer: Buffer.from('foto'),
+      originalname: 'frente.jpg',
+      mimetype: 'image/jpeg',
+    };
+
+    it.each([
+      ['high', 'good'],
+      ['medium', 'attention'],
+      ['low', 'risk'],
+    ])('nível %s → %s', async (rate, quality) => {
+      mockBlindPay.analyzeFile.mockResolvedValue({
+        approval_rate: rate,
+        description: 'english text',
+      });
+
+      await expect(service.analyzeFile(FILE, 'document')).resolves.toEqual({
+        quality,
+      });
+    });
+
+    it('manda o tipo da BlindPay e não devolve a frase em inglês', async () => {
+      mockBlindPay.analyzeFile.mockResolvedValue({
+        approval_rate: 'high',
+        description: 'Looks good',
+      });
+
+      const result = await service.analyzeFile(FILE, 'address_proof');
+
+      expect(mockBlindPay.analyzeFile).toHaveBeenCalledWith(
+        FILE.buffer,
+        'frente.jpg',
+        'image/jpeg',
+        'proof_of_address',
+      );
+      expect(result).toEqual({ quality: 'good' });
+    });
+
+    it('falha ou nível estranho: unknown, sem bloquear', async () => {
+      mockBlindPay.analyzeFile.mockRejectedValue(new Error('422'));
+      await expect(service.analyzeFile(FILE, 'selfie')).resolves.toEqual({
+        quality: 'unknown',
+      });
+
+      mockBlindPay.analyzeFile.mockResolvedValue({ approval_rate: 'great' });
+      await expect(service.analyzeFile(FILE, 'selfie')).resolves.toEqual({
+        quality: 'unknown',
+      });
+    });
+  });
+
+  describe('fileLink (link da foto enviada)', () => {
+    beforeEach(() => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_1',
+        userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
+      });
+    });
+
+    it('lê o endereço no cadastro da pessoa e devolve o link de 1 hora', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        id_doc_front_file: 'https://files.blindpay/front.jpg',
+        selfie_file: 'https://files.blindpay/selfie.jpg',
+      });
+      mockBlindPay.presignFile.mockResolvedValue({
+        file_url: 'https://signed/front.jpg?sig=1',
+        expires_at: '2026-12-08T13:00:00.000Z',
+      });
+
+      const link = await service.fileLink('user_1', 'document_front');
+
+      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
+        where: { userId: 'user_1' },
+      });
+      expect(mockBlindPay.getReceiver).toHaveBeenCalledWith('re_1');
+      expect(mockBlindPay.presignFile).toHaveBeenCalledWith(
+        'https://files.blindpay/front.jpg',
+      );
+      expect(link).toEqual({
+        url: 'https://signed/front.jpg?sig=1',
+        expiresAt: '2026-12-08T13:00:00.000Z',
+      });
+    });
+
+    it('arquivo que não faz parte do cadastro: 404 KYC_FILE_NOT_FOUND', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({ id_doc_back_file: null });
+
+      await expect(
+        service.fileLink('user_1', 'document_back'),
+      ).rejects.toMatchObject({ response: { code: 'KYC_FILE_NOT_FOUND' } });
+      expect(mockBlindPay.presignFile).not.toHaveBeenCalled();
+    });
+
+    it('sem cadastro: 404', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
+
+      await expect(service.fileLink('user_1', 'selfie')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('avisos do cadastro', () => {
+    const RECEIVER = {
+      id: 'loc_1',
+      userId: 'user_1',
+      blindpayReceiverId: 're_1',
+      country: 'BR',
+      kycStatus: BlindPayKycStatus.VERIFYING,
+    };
+    const notifyInput = (n = 0) => mockNotifications.notify.mock.calls[n][0];
+
+    beforeEach(() => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(RECEIVER);
+      mockBlindPay.getReceiver.mockReset();
+      mockBlindPay.getRfi.mockReset();
+    });
+
+    it('recusa com um item: "ação necessária" com o nome do documento', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({ id_doc_type: 'ID_CARD' });
+
+      await service.applyWebhookStatus('re_1', 'rejected', [
+        { code: 'DOCUMENT_FRONT_MISSING', message: 'front missing' },
+      ]);
+
+      const input = notifyInput();
+      expect(input).toMatchObject({
+        userId: 'user_1',
+        type: 'KYC_ACTION_REQUIRED',
+        dedupeKey: 'kyc:re_1:REJECTED',
+      });
+      expect(input.localized('pt-BR')).toEqual({
+        title: 'Cadastro Pix: ação necessária',
+        body: 'É necessário enviar uma nova foto da frente do RG.',
+      });
+      expect(input.localized('es').body).toBe(
+        'Es necesario enviar una nueva foto del frente del RG.',
+      );
+    });
+
+    it('recusa com vários itens não busca o documento', async () => {
+      await service.applyWebhookStatus('re_1', 'rejected', [
+        { code: 'GLARE_DETECTED' },
+        { code: 'FACE_BLUR' },
+      ]);
+
+      expect(mockBlindPay.getReceiver).not.toHaveBeenCalled();
+      expect(notifyInput().type).toBe('KYC_ACTION_REQUIRED');
+      expect(notifyInput().localized('pt-BR').body).toBe(
+        'É necessário reenviar alguns itens do cadastro.',
+      );
+    });
+
+    it('sem conseguir ler o cadastro, avisa com "do documento"', async () => {
+      mockBlindPay.getReceiver.mockRejectedValue(new Error('timeout'));
+
+      await service.applyWebhookStatus('re_1', 'rejected', [
+        { code: 'DOCUMENT_BACK_MISSING' },
+      ]);
+
+      expect(notifyInput().localized('pt-BR').body).toBe(
+        'É necessário enviar uma nova foto do verso do documento.',
+      );
+    });
+
+    it('fraude, motivo desconhecido ou sem aviso: "não aprovado"', async () => {
+      for (const warnings of [[{ code: 'FAKE_ID' }], [{ code: 'NEW' }], null]) {
+        mockNotifications.notify.mockClear();
+        await service.applyWebhookStatus('re_1', 'rejected', warnings);
+        expect(notifyInput()).toMatchObject({
+          type: 'KYC_REJECTED',
+          dedupeKey: 'kyc:re_1:REJECTED',
+        });
+        expect(notifyInput().localized('pt-BR').title).toBe(
+          'Cadastro Pix não aprovado',
+        );
+      }
+    });
+
+    it('aprovado fora do Brasil, no idioma do aparelho', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        ...RECEIVER,
+        country: 'MX',
+      });
+
+      await service.applyWebhookStatus('re_1', 'approved', null);
+
+      expect(notifyInput().type).toBe('KYC_APPROVED');
+      expect(notifyInput().localized('es')).toEqual({
+        title: 'Registro aprobado',
+        body: 'Ya puedes depositar y retirar.',
+      });
+    });
+
+    it('no poll, usa o documento do cadastro já lido', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'rejected',
+        kyc_warnings: [{ code: 'DOCUMENT_FRONT_MISSING' }],
+        id_doc_type: 'DRIVERS',
+      });
+
+      await service.getKycStatus('user_1');
+
+      expect(mockBlindPay.getReceiver).toHaveBeenCalledTimes(1);
+      expect(notifyInput().localized('pt-BR').body).toBe(
+        'É necessário enviar uma nova foto da frente da CNH.',
+      );
+    });
+
+    it('pedido de informação: guarda o prazo e avisa com a data', async () => {
+      mockBlindPay.getRfi.mockResolvedValue({
+        id: 'rfi_1',
+        status: 'pending',
+        expires_at: '2026-12-26T15:00:00.000Z',
+      });
+
+      await service.applyWebhookStatus('re_1', 'compliance_request', null);
+
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith({
+        where: { id: 'loc_1' },
+        data: { rfiExpiresAt: new Date('2026-12-26T15:00:00.000Z') },
+      });
+      expect(notifyInput()).toMatchObject({
+        type: 'KYC_INFO_REQUESTED',
+        dedupeKey: 'kyc:re_1:RFI:rfi_1',
+      });
+      expect(notifyInput().localized('pt-BR')).toEqual({
+        title: 'Informações adicionais necessárias',
+        body: 'Envie as informações solicitadas até 26/12.',
+      });
+    });
+
+    it('pedido de informação no poll: busca o pedido uma vez só', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'compliance_request',
+      });
+      mockBlindPay.getRfi.mockResolvedValue({
+        id: 'rfi_2',
+        status: 'pending',
+        expires_at: '2026-12-26T15:00:00.000Z',
+      });
+
+      const result = await service.getKycStatus('user_1');
+
+      expect(mockBlindPay.getRfi).toHaveBeenCalledTimes(1);
+      expect(result.rfi).toMatchObject({ id: 'rfi_2' });
+      expect(notifyInput().dedupeKey).toBe('kyc:re_1:RFI:rfi_2');
+    });
+
+    it('pedido não lido no poll: avisa sem data e devolve o erro', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'compliance_request',
+      });
+      mockBlindPay.getRfi.mockRejectedValue(new Error('BlindPay fora'));
+
+      await expect(service.getKycStatus('user_1')).rejects.toThrow(
+        'BlindPay fora',
+      );
+      expect(mockBlindPay.getRfi).toHaveBeenCalledTimes(1);
+      expect(notifyInput().type).toBe('KYC_INFO_REQUESTED');
+      expect(notifyInput().localized('pt-BR').body).toBe(
+        'Envie as informações solicitadas.',
+      );
+    });
+
+    it('de um estado de pedido para o outro: sem aviso novo', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        ...RECEIVER,
+        kycStatus: BlindPayKycStatus.COMPLIANCE_REQUEST,
+      });
+
+      await service.applyWebhookStatus('re_1', 'approved_rfi', null);
+
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+      expect(mockBlindPay.getRfi).not.toHaveBeenCalled();
+    });
+
+    it('fora do pedido de informação, o prazo é apagado', async () => {
+      await service.applyWebhookStatus('re_1', 'approved', null);
+
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ rfiExpiresAt: null }),
+        }),
+      );
+    });
+
+    it('a resposta ao pedido apaga o prazo', async () => {
+      mockBlindPay.getRfi.mockResolvedValue({
+        id: 'rfi_1',
+        status: 'pending',
+        request: [
+          {
+            title: 'Business',
+            description: 'desc',
+            fields: [{ key: 'activity', label: 'Atividade', required: true }],
+          },
+        ],
+      });
+      mockBlindPay.submitRfi.mockResolvedValue({ success: true });
+
+      await service.submitRfi('user_1', { activity: 'Fintech' });
+
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ rfiExpiresAt: null }),
+        }),
+      );
+    });
+  });
+
+  describe('sendRfiReminders (lembrete do prazo)', () => {
+    // 23/12 às 9h em São Paulo; prazo em 26/12.
+    const NOW = new Date('2026-12-23T12:00:00.000Z');
+    const DEADLINE = new Date('2026-12-26T15:00:00.000Z');
+    const DUE = {
+      id: 'loc_1',
+      userId: 'user_1',
+      blindpayReceiverId: 're_1',
+      country: 'BR',
+      rfiExpiresAt: DEADLINE,
+    };
+    const PENDING = {
+      id: 'rfi_1',
+      status: 'pending',
+      expires_at: DEADLINE.toISOString(),
+    };
+
+    beforeEach(() => {
+      mockBlindPay.getRfi.mockReset();
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([DUE]);
+    });
+
+    it('busca só pedidos abertos com prazo nos próximos 4 dias', async () => {
+      mockBlindPay.getRfi.mockResolvedValue(PENDING);
+
+      await service.sendRfiReminders(NOW);
+
+      expect(mockPrisma.blindPayReceiver.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kycStatus: {
+              in: [
+                BlindPayKycStatus.COMPLIANCE_REQUEST,
+                BlindPayKycStatus.APPROVED_RFI,
+              ],
+            },
+            rfiExpiresAt: {
+              gt: NOW,
+              lte: new Date('2026-12-27T12:00:00.000Z'),
+            },
+          },
+        }),
+      );
+    });
+
+    it('3 dias antes, a partir das 9h, sem resposta: avisa uma vez por pedido', async () => {
+      mockBlindPay.getRfi.mockResolvedValue(PENDING);
+
+      await expect(service.sendRfiReminders(NOW)).resolves.toBe(1);
+
+      const input = mockNotifications.notify.mock.calls[0][0];
+      expect(input).toMatchObject({
+        userId: 'user_1',
+        type: 'KYC_INFO_REMINDER',
+        dedupeKey: 'kyc:re_1:RFI_REMINDER:rfi_1',
+      });
+      expect(input.localized('pt-BR')).toEqual({
+        title: 'Prazo de resposta: 3 dias',
+        body: 'Envie as informações solicitadas até 26/12.',
+      });
+    });
+
+    it('antes das 9h ou em outro dia: nada, sem chamar a BlindPay', async () => {
+      for (const now of [
+        new Date('2026-12-23T11:59:00.000Z'),
+        new Date('2026-12-22T15:00:00.000Z'),
+      ]) {
+        await expect(service.sendRfiReminders(now)).resolves.toBe(0);
+      }
+      expect(mockBlindPay.getRfi).not.toHaveBeenCalled();
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('pedido já respondido: sem lembrete', async () => {
+      mockBlindPay.getRfi.mockResolvedValue({
+        ...PENDING,
+        status: 'submitted',
+      });
+
+      await expect(service.sendRfiReminders(NOW)).resolves.toBe(0);
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('prazo mudou: guarda o novo e só avisa no dia certo', async () => {
+      mockBlindPay.getRfi.mockResolvedValue({
+        ...PENDING,
+        expires_at: '2026-12-30T15:00:00.000Z',
+      });
+
+      await expect(service.sendRfiReminders(NOW)).resolves.toBe(0);
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith({
+        where: { id: 'loc_1' },
+        data: { rfiExpiresAt: new Date('2026-12-30T15:00:00.000Z') },
+      });
+    });
+
+    it('falha num pedido não impede os outros', async () => {
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([
+        DUE,
+        { ...DUE, id: 'loc_2', userId: 'user_2', blindpayReceiverId: 're_2' },
+      ]);
+      mockBlindPay.getRfi
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValueOnce({ ...PENDING, id: 'rfi_2' });
+
+      await expect(service.sendRfiReminders(NOW)).resolves.toBe(1);
+      expect(mockNotifications.notify.mock.calls[0][0].dedupeKey).toBe(
+        'kyc:re_2:RFI_REMINDER:rfi_2',
+      );
+    });
+
+    it('usa o fuso do país (México)', async () => {
+      const deadline = new Date('2026-12-26T18:00:00.000Z');
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([
+        { ...DUE, country: 'MX', rfiExpiresAt: deadline },
+      ]);
+      mockBlindPay.getRfi.mockResolvedValue({
+        ...PENDING,
+        expires_at: deadline.toISOString(),
+      });
+
+      // 8h na Cidade do México: ainda não.
+      await expect(
+        service.sendRfiReminders(new Date('2026-12-23T14:00:00.000Z')),
+      ).resolves.toBe(0);
+      // 9h: avisa.
+      await expect(
+        service.sendRfiReminders(new Date('2026-12-23T15:00:00.000Z')),
+      ).resolves.toBe(1);
+    });
+  });
+
+  describe('isReminderTime', () => {
+    it('conta 3 dias de calendário a partir do dia do prazo no fuso do país', () => {
+      // 02:00 UTC do dia 26 é dia 25 em São Paulo: lembrete no dia 22.
+      const deadline = new Date('2026-12-26T02:00:00.000Z');
+      const tz = 'America/Sao_Paulo';
+      expect(
+        isReminderTime(new Date('2026-12-22T12:00:00.000Z'), deadline, tz),
+      ).toBe(true);
+      expect(
+        isReminderTime(new Date('2026-12-23T12:00:00.000Z'), deadline, tz),
+      ).toBe(false);
+    });
+
+    it('atravessa a virada do mês e do ano', () => {
+      expect(
+        isReminderTime(
+          new Date('2026-12-30T13:00:00.000Z'),
+          new Date('2027-01-02T15:00:00.000Z'),
+          'America/Bogota',
+        ),
+      ).toBe(false);
+      expect(
+        isReminderTime(
+          new Date('2026-12-30T14:00:00.000Z'),
+          new Date('2027-01-02T15:00:00.000Z'),
+          'America/Bogota',
+        ),
+      ).toBe(true);
     });
   });
 });

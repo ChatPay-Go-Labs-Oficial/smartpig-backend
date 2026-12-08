@@ -905,6 +905,9 @@ model BlindPayReceiver {
   /// Mensagem de rejeição já achatada, para exibição e para o mapa pt-BR.
   rejectionReason String?
   kycUpdatedAt    DateTime?
+  /// Prazo do pedido de informação aberto (`expires_at` da BlindPay), para o
+  /// lembrete de 3 dias antes. Vazio fora do pedido de informação.
+  rfiExpiresAt    DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1419,6 +1422,9 @@ enum NotificationType {
   GIFT_EXPIRING
   KYC_APPROVED
   KYC_REJECTED
+  KYC_ACTION_REQUIRED
+  KYC_INFO_REQUESTED
+  KYC_INFO_REMINDER
   APP_UPDATE_AVAILABLE
   ANNOUNCEMENT
 }
@@ -1440,6 +1446,9 @@ model PushDevice {
   token      String      @unique
   platform   AppPlatform
   appVersion String?
+  /// Idioma do app no aparelho ("pt-BR" ou "es"), para o texto do push que
+  /// depende do idioma. Sem ele, português.
+  language   String?
   lastSeenAt DateTime    @default(now())
   /// Preenchido quando o Expo responde DeviceNotRegistered. Volta a null quando
   /// o app registra o token de novo.

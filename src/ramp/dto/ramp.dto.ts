@@ -17,6 +17,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { RAMP_COUNTRIES } from '../ramp-rails';
+import { KYC_ANALYZE_KINDS, type KycAnalyzeKind } from '../kyc-files';
 import {
   PROOF_OF_ADDRESS_DOC_TYPES,
   PURPOSES_OF_TRANSACTIONS,
@@ -625,4 +626,15 @@ export class SubmitOfframpDto {
   })
   @IsString()
   signedDelegationHash: string;
+}
+
+/** Pré-análise de uma foto do cadastro (multipart: `file` e `kind`). */
+export class AnalyzeKycFileDto {
+  @ApiProperty({
+    enum: KYC_ANALYZE_KINDS,
+    description:
+      'O que a foto é: documento (frente ou verso), passaporte, selfie ou comprovante de endereço',
+  })
+  @IsIn(KYC_ANALYZE_KINDS)
+  kind: KycAnalyzeKind;
 }
