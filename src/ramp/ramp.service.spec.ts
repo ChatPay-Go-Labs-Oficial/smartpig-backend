@@ -39,6 +39,7 @@ const mockBlindPayService = {
 const mockPrisma = {
   blindPayReceiver: {
     findUnique: jest.fn(),
+    findMany: jest.fn(),
     create: jest.fn(),
   },
   blindPayBankAccount: {
@@ -106,6 +107,8 @@ describe('RampService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // Sem país, a busca do cadastro olha os países da conta (peça 1c).
+    mockPrisma.blindPayReceiver.findMany.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -132,6 +135,22 @@ describe('RampService', () => {
       await expect(
         service.createReceiver({ userId: 'u1', email: 'alice@example.com' }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('um cadastro por país: só olha o do país pedido (peça 1c)', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r_mx' });
+
+      await expect(
+        service.createReceiver({
+          userId: 'u1',
+          email: 'alice@example.com',
+          country: 'MX',
+        }),
+      ).rejects.toThrow('User already has a BlindPay receiver in this country');
+      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
+        where: { userId_country: { userId: 'u1', country: 'MX' } },
+      });
+      expect(mockBlindPayService.createReceiver).not.toHaveBeenCalled();
     });
 
     it('creates receiver when none exists', async () => {
@@ -1445,6 +1464,9 @@ describe('RampService', () => {
     };
 
     function givenReceiver(country?: string) {
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([
+        { country: country ?? 'BR' },
+      ]);
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'r1',
         ...(country ? { country } : {}),
@@ -1465,8 +1487,9 @@ describe('RampService', () => {
         blockchainWalletId: 'w1',
         amountFiat: 50000,
       });
+      // Rota de hoje, sem país: o único cadastro da conta (peça 1c).
       expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
-        where: { userId: 'u1' },
+        where: { userId_country: { userId: 'u1', country: 'MX' } },
         select: { id: true, country: true },
       });
       expect(mockBlindPayService.createPayinQuote).toHaveBeenCalledWith({

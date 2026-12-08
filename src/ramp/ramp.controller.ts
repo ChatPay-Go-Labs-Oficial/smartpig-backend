@@ -16,7 +16,13 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { Request } from 'express';
@@ -26,6 +32,7 @@ import { AccountOwnerService } from '../auth/privy/account-owner.service';
 import { PrivyAuthService } from '../auth/privy/privy-auth.service';
 import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
+import { KycSituationService } from './kyc-situation.service';
 import { KYC_FILE_ITEMS, type KycFileItem } from './kyc-files';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { RampWebhookEventsService } from './ramp-webhook-events.service';
@@ -50,6 +57,14 @@ import {
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 const ALLOWED_UPLOAD_MIMES = ['image/jpeg', 'image/png', 'application/pdf'];
 
+/** Peça 1c: um cadastro por país. */
+const COUNTRY_QUERY = ApiQuery({
+  name: 'country',
+  required: false,
+  description:
+    'País do cadastro (BR, MX, AR ou CO). Sem ele: o do Brasil, se houver; senão, o único.',
+});
+
 /**
  * A conta vem do token, nunca da requisicao.
  *
@@ -68,6 +83,7 @@ export class RampController {
   constructor(
     private readonly rampService: RampService,
     private readonly kycService: RampKycService,
+    private readonly kycSituations: KycSituationService,
     private readonly capabilities: RampCapabilitiesService,
     private readonly config: ConfigService,
     private readonly accountOwner: AccountOwnerService,
@@ -185,12 +201,14 @@ export class RampController {
     description:
       'Inclui as contas bancárias com `details` (dados bancários do próprio usuário, no formato da BlindPay) e as wallets.',
   })
+  @COUNTRY_QUERY
   async getReceiver(
     @Query('userId') userId: string,
     @CurrentUser() user: { id: string },
+    @Query('country') country?: string,
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.rampService.getReceiver(ownerId);
+    return this.rampService.getReceiver(ownerId, country);
   }
 
   // ─── KYC ────────────────────────────────────────────────────────────────────
@@ -201,12 +219,14 @@ export class RampController {
     description:
       'Fetches kyc_status from BlindPay, persists it locally and returns the open RFI when there is one. This is the endpoint the app polls while KYC is pending.',
   })
+  @COUNTRY_QUERY
   async getKycStatus(
     @Query('userId') userId: string,
     @CurrentUser() user: { id: string },
+    @Query('country') country?: string,
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.kycService.getKycStatus(ownerId);
+    return this.kycService.getKycStatus(ownerId, country);
   }
 
   @Post('ramp/receiver/resubmit')
@@ -229,10 +249,12 @@ export class RampController {
     description:
       'item: document_front, document_back, selfie, address_proof or source_of_funds. The file address comes from the customer at BlindPay, never from the app. The link lasts 1 hour. 404 KYC_FILE_NOT_FOUND when the KYC has no such file.',
   })
+  @COUNTRY_QUERY
   async getKycFileLink(
     @Param('item') item: string,
     @Query('userId') userId: string,
     @CurrentUser() user: { id: string },
+    @Query('country') country?: string,
   ) {
     if (!(KYC_FILE_ITEMS as readonly string[]).includes(item)) {
       throw new BadRequestException({
@@ -242,7 +264,7 @@ export class RampController {
       });
     }
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.kycService.fileLink(ownerId, item as KycFileItem);
+    return this.kycSituations.fileLink(ownerId, item as KycFileItem, country);
   }
 
   @Get('ramp/receiver/rfi')
@@ -250,12 +272,14 @@ export class RampController {
     summary: 'Get the open Request for Information',
     description: 'Returns null when compliance has no pending request.',
   })
+  @COUNTRY_QUERY
   async getRfi(
     @Query('userId') userId: string,
     @CurrentUser() user: { id: string },
+    @Query('country') country?: string,
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.kycService.getRfi(ownerId);
+    return this.kycSituations.getInfoRequest(ownerId, country);
   }
 
   @Post('ramp/receiver/rfi')
@@ -269,7 +293,7 @@ export class RampController {
     @CurrentUser() user: { id: string },
   ) {
     const userId = await this.assertOwner(user.id, dto.userId);
-    return this.kycService.submitRfi(userId, dto.responses);
+    return this.kycService.submitRfi(userId, dto.responses, dto.country);
   }
 
   // ─── Bank Accounts ──────────────────────────────────────────────────────────
@@ -294,12 +318,14 @@ export class RampController {
     description:
       'Contas não-Pix trazem `details` com os dados bancários do próprio usuário, no formato da BlindPay.',
   })
+  @COUNTRY_QUERY
   async listBankAccounts(
     @Query('userId') userId: string,
     @CurrentUser() user: { id: string },
+    @Query('country') country?: string,
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.rampService.listBankAccounts(ownerId);
+    return this.rampService.listBankAccounts(ownerId, country);
   }
 
   // ─── Blockchain Wallets ─────────────────────────────────────────────────────

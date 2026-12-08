@@ -7,6 +7,9 @@ import { RampCapabilitiesAdminController } from './ramp-capabilities.admin.contr
 import { RampOrdersService } from './ramp-orders.service';
 import { RampOrdersController } from './ramp-orders.controller';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import { BlindPayKycProvider } from './providers/blindpay-kyc.provider';
+import { KycSituationService } from './kyc-situation.service';
+import { RampKycController } from './kyc.controller';
 import { RampTransitionsService } from './ramp-transitions.service';
 import { RampWebhookEventsService } from './ramp-webhook-events.service';
 import { BlindPayModule } from '../blindpay/blindpay.module';
@@ -22,6 +25,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RampCapabilitiesService,
     RampOrdersService,
     BlindPayRampProvider,
+    BlindPayKycProvider,
+    KycSituationService,
     RampTransitionsService,
     RampWebhookEventsService,
   ],
@@ -31,6 +36,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
   controllers: [
     RampController,
     RampOrdersController,
+    RampKycController,
     RampCapabilitiesAdminController,
   ],
 })

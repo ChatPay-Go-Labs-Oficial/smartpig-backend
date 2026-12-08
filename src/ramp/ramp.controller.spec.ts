@@ -46,6 +46,7 @@ function harness(env: Record<string, string | undefined> = {}) {
     rampService as any,
     kycService as any,
     {} as any,
+    {} as any,
     config as any,
     {} as any,
     {} as any,
@@ -224,6 +225,9 @@ describe('RampController — itens do cadastro', () => {
   function kycHarness() {
     const kycService = {
       analyzeFile: jest.fn().mockResolvedValue({ quality: 'good' }),
+    };
+    // O link da foto passa pela interface de provedor (peça 1c).
+    const kycSituations = {
       fileLink: jest.fn().mockResolvedValue({
         url: 'https://signed/selfie.jpg',
         expiresAt: '2026-12-08T13:00:00.000Z',
@@ -238,13 +242,14 @@ describe('RampController — itens do cadastro', () => {
     const controller = new RampController(
       {} as any,
       kycService as any,
+      kycSituations as any,
       {} as any,
       { get: jest.fn() } as any,
       accountOwner as any,
       privyAuthService as any,
       {} as any,
     );
-    return { controller, kycService, accountOwner };
+    return { controller, kycService, kycSituations, accountOwner };
   }
 
   const file = (overrides: Partial<Express.Multer.File> = {}) =>
@@ -284,7 +289,7 @@ describe('RampController — itens do cadastro', () => {
   });
 
   it('link da foto: só do cadastro de quem pede', async () => {
-    const { controller, kycService, accountOwner } = kycHarness();
+    const { controller, kycSituations, accountOwner } = kycHarness();
 
     await expect(
       controller.getKycFileLink('selfie', 'user_1', { id: 'privy_1' }),
@@ -296,16 +301,37 @@ describe('RampController — itens do cadastro', () => {
       ['GABC'],
       'user_1',
     );
-    expect(kycService.fileLink).toHaveBeenCalledWith('user_1', 'selfie');
+    expect(kycSituations.fileLink).toHaveBeenCalledWith(
+      'user_1',
+      'selfie',
+      undefined,
+    );
+  });
+
+  it('link da foto: com o país, do cadastro daquele país (peça 1c)', async () => {
+    const { controller, kycSituations } = kycHarness();
+
+    await controller.getKycFileLink(
+      'selfie',
+      'user_1',
+      { id: 'privy_1' },
+      'MX',
+    );
+
+    expect(kycSituations.fileLink).toHaveBeenCalledWith(
+      'user_1',
+      'selfie',
+      'MX',
+    );
   });
 
   it('link da foto: item fora da lista é recusado antes de tudo', async () => {
-    const { controller, kycService, accountOwner } = kycHarness();
+    const { controller, kycSituations, accountOwner } = kycHarness();
 
     await expect(
       controller.getKycFileLink('../../etc', 'user_1', { id: 'privy_1' }),
     ).rejects.toMatchObject({ response: { code: 'KYC_FILE_BAD_ITEM' } });
     expect(accountOwner.assertOwnership).not.toHaveBeenCalled();
-    expect(kycService.fileLink).not.toHaveBeenCalled();
+    expect(kycSituations.fileLink).not.toHaveBeenCalled();
   });
 });

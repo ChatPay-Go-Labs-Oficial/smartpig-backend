@@ -5,7 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BlindPayKycStatus, Prisma } from '@prisma/client';
+import {
+  BlindPayKycStatus,
+  Prisma,
+  type BlindPayReceiver as BlindPayReceiverRow,
+} from '@prisma/client';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
@@ -17,6 +21,7 @@ import type {
 } from '../blindpay/dto/blindpay.dto';
 import { CreateReceiverDto } from './dto/ramp.dto';
 import { kycRejectionOf } from './kyc-rejection';
+import { receiverWhere } from './kyc-receiver';
 import type { KycAnalyzeKind, KycFileItem } from './kyc-files';
 import {
   kycNotificationCopy,
@@ -45,6 +50,8 @@ const RFI_STATUSES: BlindPayKycStatus[] = [
 
 const STATUS_MAP: Record<BlindPayKycStatusValue, BlindPayKycStatus> = {
   verifying: BlindPayKycStatus.VERIFYING,
+  // Em análise por uma pessoa da BlindPay: para o app, "em análise".
+  pending_review: BlindPayKycStatus.VERIFYING,
   approved: BlindPayKycStatus.APPROVED,
   rejected: BlindPayKycStatus.REJECTED,
   compliance_request: BlindPayKycStatus.COMPLIANCE_REQUEST,
@@ -131,14 +138,19 @@ export class RampKycService {
    * Busca o status na BlindPay, persiste e devolve — junto do RFI aberto,
    * quando houver. É o endpoint que o app faz poll enquanto o KYC não fecha.
    */
-  async getKycStatus(userId: string): Promise<KycStatusResult> {
-    const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
-    });
-    if (!receiver) {
-      throw new NotFoundException('Receiver not found for this user');
-    }
+  async getKycStatus(
+    userId: string,
+    country?: string,
+  ): Promise<KycStatusResult> {
+    return this.refreshStatus(await this.requireReceiver(userId, country));
+  }
 
+  /**
+   * O mesmo, para um cadastro já achado: a situação neutra (peça 1c) também
+   * passa por aqui, e a mudança é gravada e avisada do mesmo jeito.
+   */
+  async refreshStatus(receiver: BlindPayReceiverRow): Promise<KycStatusResult> {
+    const userId = receiver.userId;
     const remote = await this.blindpay.getReceiver(receiver.blindpayReceiverId);
     const kycStatus = this.mapStatus(remote.kyc_status);
     const warnings = remote.kyc_warnings ?? remote.fraud_warnings ?? null;
@@ -483,11 +495,10 @@ export class RampKycService {
    * 43c, 43r, 42f e 42b). O endereço do arquivo vem do cadastro da pessoa na
    * BlindPay, nunca do app; nada é guardado aqui.
    */
-  async fileLink(
-    userId: string,
+  async fileLinkFor(
+    receiver: Pick<BlindPayReceiverRow, 'blindpayReceiverId'>,
     item: KycFileItem,
   ): Promise<{ url: string; expiresAt: string }> {
-    const receiver = await this.requireReceiver(userId);
     const remote = await this.blindpay.getReceiver(receiver.blindpayReceiverId);
     const fileUrl = remote[FILE_FIELD[item]];
     if (typeof fileUrl !== 'string' || !fileUrl) {
@@ -517,7 +528,7 @@ export class RampKycService {
    */
   async resubmitReceiver(dto: CreateReceiverDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId, dto.country),
       include: { bankAccounts: true, blockchainWallets: true },
     });
     if (!receiver) {
@@ -628,6 +639,7 @@ export class RampKycService {
           rejectionReason: null,
           kycUpdatedAt: new Date(),
           rfiExpiresAt: null,
+          rfiAnsweredAt: null,
         },
       });
 
@@ -654,8 +666,10 @@ export class RampKycService {
 
   // ─── RFI ───────────────────────────────────────────────────────────────────
 
-  async getRfi(userId: string): Promise<BlindPayRfi | null> {
-    const receiver = await this.requireReceiver(userId);
+  /** O pedido de informação aberto do cadastro; `null` sem pedido. */
+  async rfiFor(
+    receiver: Pick<BlindPayReceiverRow, 'blindpayReceiverId'>,
+  ): Promise<BlindPayRfi | null> {
     return this.blindpay.getRfi(receiver.blindpayReceiverId);
   }
 
@@ -664,8 +678,12 @@ export class RampKycService {
    * devolve o customer para `verifying`, então espelhamos isso localmente em vez
    * de esperar o próximo poll.
    */
-  async submitRfi(userId: string, responses: Record<string, unknown>) {
-    const receiver = await this.requireReceiver(userId);
+  async submitRfi(
+    userId: string,
+    responses: Record<string, unknown>,
+    country?: string,
+  ) {
+    const receiver = await this.requireReceiver(userId, country);
 
     const rfi = await this.blindpay.getRfi(receiver.blindpayReceiverId);
     if (!rfi) {
@@ -705,6 +723,9 @@ export class RampKycService {
         rejectionReason: null,
         kycUpdatedAt: new Date(),
         rfiExpiresAt: null,
+        // A situação neutra mostra "em análise de novo" desde já, mesmo que
+        // a BlindPay ainda devolva o pedido aberto por um tempo.
+        rfiAnsweredAt: new Date(),
       },
     });
 
@@ -713,9 +734,9 @@ export class RampKycService {
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
-  private async requireReceiver(userId: string) {
+  private async requireReceiver(userId: string, country?: string) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
+      where: await receiverWhere(this.prisma, userId, country),
     });
     if (!receiver) {
       throw new NotFoundException('Receiver not found for this user');

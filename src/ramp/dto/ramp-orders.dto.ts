@@ -7,7 +7,9 @@ import {
   Matches,
   MaxLength,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { RAMP_PROVIDERS } from '../ramp-capabilities.service';
+import { RAMP_COUNTRIES } from '../ramp-rails';
 
 /** Valor em unidades inteiras da moeda, com até duas casas: "200", "200.50". */
 const AMOUNT_REGEX = /^\d{1,9}(\.\d{1,2})?$/;
@@ -28,6 +30,17 @@ class OwnedRequestDto {
 }
 
 export class DepositQuoteDto extends OwnedRequestDto {
+  @ApiProperty({
+    enum: RAMP_COUNTRIES,
+    example: 'MX',
+    description: 'País do cadastro que faz a operação (um cadastro por país).',
+  })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsIn(RAMP_COUNTRIES)
+  country: string;
+
   @ApiProperty({
     required: false,
     example: '200.00',
@@ -74,6 +87,17 @@ export class DepositQuoteDto extends OwnedRequestDto {
 }
 
 export class WithdrawalQuoteDto extends OwnedRequestDto {
+  @ApiProperty({
+    enum: RAMP_COUNTRIES,
+    example: 'MX',
+    description: 'País do cadastro que faz a operação (um cadastro por país).',
+  })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsIn(RAMP_COUNTRIES)
+  country: string;
+
   @ApiProperty({
     example: '10.00',
     description: 'Quanto sai da carteira, em dólar.',

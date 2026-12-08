@@ -72,14 +72,24 @@ export class ScrubService {
     }
   }
 
-  /** The CPF lives here. It is the most sensitive column in the database. */
+  /**
+   * The CPF lives here. It is the most sensitive column in the database. One
+   * receiver per country (Tranche 2, peça 1c): every one is scrubbed.
+   */
   private async scrubBlindPay(tx: Prisma.TransactionClient, userId: string) {
-    const receiver = await tx.blindPayReceiver.findUnique({
+    const receivers = await tx.blindPayReceiver.findMany({
       where: { userId },
       select: { id: true },
     });
-    if (!receiver) return;
+    for (const receiver of receivers) {
+      await this.scrubBlindPayReceiver(tx, receiver);
+    }
+  }
 
+  private async scrubBlindPayReceiver(
+    tx: Prisma.TransactionClient,
+    receiver: { id: string },
+  ) {
     await tx.blindPayReceiver.update({
       where: { id: receiver.id },
       data: {

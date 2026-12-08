@@ -208,7 +208,7 @@ describe('RampOrdersService', () => {
       );
 
       const { status, body } = await bodyOf(
-        service.quoteDeposit('u1', { amount: '200' }),
+        service.quoteDeposit('u1', { country: 'MX', amount: '200' }),
       );
 
       expect(status).toBe(403);
@@ -220,8 +220,17 @@ describe('RampOrdersService', () => {
       const { service, prisma, provider, capabilities } = createHarness();
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
 
-      const quote = await service.quoteDeposit('u1', { amount: '200' });
+      const quote = await service.quoteDeposit('u1', {
+        country: 'MX',
+        amount: '200',
+      });
 
+      // Um cadastro por país (peça 1c): vale o do país do pedido.
+      expect(prisma.blindPayReceiver.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId_country: { userId: 'u1', country: 'MX' } },
+        }),
+      );
       expect(capabilities.assertAvailable).toHaveBeenCalledWith(
         'u1',
         'MX',
@@ -268,7 +277,7 @@ describe('RampOrdersService', () => {
       const { service, prisma, provider } = createHarness();
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
 
-      await service.quoteDeposit('u1', { amountUsd: '10.50' });
+      await service.quoteDeposit('u1', { country: 'MX', amountUsd: '10.50' });
 
       expect(provider.quoteDeposit).toHaveBeenCalledWith(
         expect.objectContaining({ amount: { kind: 'usd', amount: 1050 } }),
@@ -280,7 +289,7 @@ describe('RampOrdersService', () => {
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
 
       const { body } = await bodyOf(
-        service.quoteDeposit('u1', { amount: '0.00' }),
+        service.quoteDeposit('u1', { country: 'MX', amount: '0.00' }),
       );
 
       expect(body).toMatchObject({
@@ -295,7 +304,11 @@ describe('RampOrdersService', () => {
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
 
       const { body } = await bodyOf(
-        service.quoteDeposit('u1', { amount: '200', amountUsd: '10' }),
+        service.quoteDeposit('u1', {
+          country: 'MX',
+          amount: '200',
+          amountUsd: '10',
+        }),
       );
 
       expect(body.code).toBe('AMOUNT_AMBIGUOUS');
@@ -310,7 +323,7 @@ describe('RampOrdersService', () => {
       });
 
       const { body } = await bodyOf(
-        service.quoteDeposit('u1', { amount: '200' }),
+        service.quoteDeposit('u1', { country: 'MX', amount: '200' }),
       );
 
       expect(body).toMatchObject({
@@ -324,7 +337,7 @@ describe('RampOrdersService', () => {
       const { service, prisma, provider } = createHarness();
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('AR'));
 
-      await service.quoteDeposit('u1', { amount: '15000' });
+      await service.quoteDeposit('u1', { country: 'AR', amount: '15000' });
 
       expect(provider.quoteDeposit).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -341,6 +354,7 @@ describe('RampOrdersService', () => {
       prisma.user.findUnique.mockResolvedValue({ email: 'andres@example.com' });
 
       await service.quoteDeposit('u1', {
+        country: 'CO',
         amount: '50000',
         payerPhone: '+573001234567',
         payerBankCode: '1007',
@@ -369,6 +383,7 @@ describe('RampOrdersService', () => {
 
       const { body } = await bodyOf(
         service.quoteDeposit('u1', {
+          country: 'CO',
           amount: '50000',
           payerBankCode: '1007',
         }),
@@ -383,7 +398,11 @@ describe('RampOrdersService', () => {
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
 
       const { body } = await bodyOf(
-        service.quoteDeposit('u1', { amount: '200', payerPhone: '+52' }),
+        service.quoteDeposit('u1', {
+          country: 'MX',
+          amount: '200',
+          payerPhone: '+52',
+        }),
       );
 
       expect(body.code).toBe('PAYER_RULES_MISMATCH');
@@ -399,9 +418,9 @@ describe('RampOrdersService', () => {
       provider.quoteDeposit.mockRejectedValue(original);
       provider.translateError.mockReturnValue(translated);
 
-      await expect(service.quoteDeposit('u1', { amount: '200' })).rejects.toBe(
-        translated,
-      );
+      await expect(
+        service.quoteDeposit('u1', { country: 'MX', amount: '200' }),
+      ).rejects.toBe(translated);
       expect(provider.translateError).toHaveBeenCalledWith(original);
     });
   });
@@ -467,6 +486,12 @@ describe('RampOrdersService', () => {
 
       const deposit = await service.createDeposit('u1', 'rq_1');
 
+      // O cadastro do país da cotação guardada (peça 1c).
+      expect(prisma.blindPayReceiver.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId_country: { userId: 'u1', country: 'MX' } },
+        }),
+      );
       expect(prisma.onrampTransaction.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           blindpayPayinId: 'pi_provedor',
@@ -615,7 +640,7 @@ describe('RampOrdersService', () => {
       prisma.blindPayBankAccount.findFirst.mockResolvedValue(BANK);
 
       const { body } = await bodyOf(
-        service.quoteWithdrawal('u1', { amountUsd: '10000.01' }),
+        service.quoteWithdrawal('u1', { country: 'MX', amountUsd: '10000.01' }),
       );
 
       expect(body.code).toBe('RAMP_AMOUNT_ABOVE_MAX');
@@ -628,7 +653,7 @@ describe('RampOrdersService', () => {
       prisma.blindPayBankAccount.findFirst.mockResolvedValue(null);
 
       const { body } = await bodyOf(
-        service.quoteWithdrawal('u1', { amountUsd: '20' }),
+        service.quoteWithdrawal('u1', { country: 'MX', amountUsd: '20' }),
       );
 
       expect(body.code).toBe('RAMP_BANK_ACCOUNT_MISSING');

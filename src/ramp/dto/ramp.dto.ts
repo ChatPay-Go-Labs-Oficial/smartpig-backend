@@ -267,6 +267,19 @@ export class SubmitRfiDto {
   @IsString()
   userId: string;
 
+  /** Peça 1c: um cadastro por país. */
+  @ApiProperty({
+    description:
+      'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',
+    enum: RAMP_COUNTRIES,
+    required: false,
+  })
+  @IsOptional()
+  @Transform(toCountryCode)
+  @IsString()
+  @Length(2, 2)
+  country?: string;
+
   /**
    * Objeto flat `{ [field.key]: valor }` com as chaves que o RFI pediu.
    * Fica aninhado sob `responses` porque o ValidationPipe global roda com
@@ -385,6 +398,19 @@ export class CreateBankAccountDto {
   @IsString()
   userId: string;
 
+  /** Peça 1c: um cadastro por país. */
+  @ApiProperty({
+    description:
+      'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',
+    enum: RAMP_COUNTRIES,
+    required: false,
+  })
+  @IsOptional()
+  @Transform(toCountryCode)
+  @IsString()
+  @Length(2, 2)
+  country?: string;
+
   /** Display name for this bank account */
   @ApiProperty({
     description: 'Friendly name for the account',
@@ -423,6 +449,19 @@ export class CreateBlockchainWalletDto {
   @ApiProperty({ description: 'The internal user ID' })
   @IsString()
   userId: string;
+
+  /** Peça 1c: um cadastro por país. */
+  @ApiProperty({
+    description:
+      'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',
+    enum: RAMP_COUNTRIES,
+    required: false,
+  })
+  @IsOptional()
+  @Transform(toCountryCode)
+  @IsString()
+  @Length(2, 2)
+  country?: string;
 
   /** Stellar public key (G...) — required for Stellar wallet registration */
   @ApiProperty({ description: 'Stellar public address', example: 'GB...' })

@@ -25,17 +25,17 @@ function createService() {
 
   const http = (
     service as unknown as {
-      http: { delete: unknown; post: unknown };
+      http: { delete: unknown; post: unknown; get: unknown };
     }
   ).http;
   return { service, http };
 }
 
 /** Shaped like the axios error the service inspects. */
-function httpError(status: number) {
+function httpError(status: number, code?: string) {
   return {
     isAxiosError: true,
-    response: { status, data: { message: 'nope' } },
+    response: { status, data: { message: 'nope', ...(code ? { code } : {}) } },
   };
 }
 
@@ -63,6 +63,38 @@ describe('BlindPayService.deleteCustomer', () => {
   it('propagates any other failure, so the caller can retry later', async () => {
     const { service, http } = createService();
     http.delete = jest.fn().mockRejectedValue(httpError(500));
+    http.get = jest.fn().mockResolvedValue({ data: { id: RECEIVER } });
+
+    await expect(service.deleteCustomer(RECEIVER)).rejects.toBeDefined();
+    expect(http.get).toHaveBeenCalledWith(
+      `/instances/${INSTANCE}/customers/${RECEIVER}`,
+    );
+  });
+
+  it('treats a failed delete as success when the customer no longer exists (Tranche 2, peça 1c)', async () => {
+    // O sandbox responde 500 ao DELETE de um cliente já apagado, e 400
+    // CUSTOMERS_NOT_FOUND à consulta (08/12/2026).
+    const { service, http } = createService();
+    http.delete = jest.fn().mockRejectedValue(httpError(500));
+    http.get = jest
+      .fn()
+      .mockRejectedValue(httpError(400, 'CUSTOMERS_NOT_FOUND'));
+
+    await expect(service.deleteCustomer(RECEIVER)).resolves.toBeUndefined();
+  });
+
+  it('also when the lookup answers 404', async () => {
+    const { service, http } = createService();
+    http.delete = jest.fn().mockRejectedValue(httpError(500));
+    http.get = jest.fn().mockRejectedValue(httpError(404));
+
+    await expect(service.deleteCustomer(RECEIVER)).resolves.toBeUndefined();
+  });
+
+  it('keeps the failure when the lookup fails for another reason', async () => {
+    const { service, http } = createService();
+    http.delete = jest.fn().mockRejectedValue(httpError(500));
+    http.get = jest.fn().mockRejectedValue(httpError(400, 'OTHER'));
 
     await expect(service.deleteCustomer(RECEIVER)).rejects.toBeDefined();
   });

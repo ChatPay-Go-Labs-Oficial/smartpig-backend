@@ -225,24 +225,25 @@ export class AccountDeletionService {
     userId: string,
     privyUserId: string,
   ): Promise<void> {
-    const receiver = await this.prisma.blindPayReceiver.findUnique({
+    // Um cadastro por país (Tranche 2, peça 1c): o passo só conta como feito
+    // com todos apagados. Repetir é seguro: um já apagado conta como apagado.
+    const receivers = await this.prisma.blindPayReceiver.findMany({
       where: { userId },
       select: { blindpayReceiverId: true },
     });
 
-    let blindpayDeletedAt: Date | null = null;
-    if (receiver) {
+    let blindpayFailed = false;
+    for (const receiver of receivers) {
       try {
         await this.blindpay.deleteCustomer(receiver.blindpayReceiverId);
-        blindpayDeletedAt = new Date();
       } catch (err) {
+        blindpayFailed = true;
         this.logger.warn(
           `BlindPay deletion failed for ${userId}, job will retry: ${(err as Error).message}`,
         );
       }
-    } else {
-      blindpayDeletedAt = new Date();
     }
+    const blindpayDeletedAt: Date | null = blindpayFailed ? null : new Date();
 
     let privyDeletedAt: Date | null = null;
     try {

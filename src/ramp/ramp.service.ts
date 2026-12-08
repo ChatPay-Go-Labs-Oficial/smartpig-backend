@@ -26,6 +26,7 @@ import {
   RampStatus,
 } from '@prisma/client';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
+import { receiverWhere } from './kyc-receiver';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 import {
   depositFailureCode,
@@ -77,11 +78,14 @@ export class RampService {
     assertEnhancedFields(dto, kycType);
     assertIdDocAllowed(rail, dto);
 
+    // Um cadastro por país: o de outro país fica como está.
     const existing = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: { userId_country: { userId: dto.userId, country: rail.country } },
     });
     if (existing) {
-      throw new BadRequestException('User already has a BlindPay receiver');
+      throw new BadRequestException(
+        'User already has a BlindPay receiver in this country',
+      );
     }
 
     const bpReceiver = await this.blindpay.createReceiver(
@@ -192,9 +196,9 @@ export class RampService {
     return { tosUrl };
   }
 
-  async getReceiver(userId: string) {
+  async getReceiver(userId: string, country?: string) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
+      where: await receiverWhere(this.prisma, userId, country),
       include: { bankAccounts: true, blockchainWallets: true },
     });
     if (!receiver)
@@ -206,7 +210,7 @@ export class RampService {
 
   async createBankAccount(dto: CreateBankAccountDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId, dto.country),
     });
     if (!receiver)
       throw new NotFoundException('Receiver not found — create it first');
@@ -234,9 +238,9 @@ export class RampService {
     });
   }
 
-  async listBankAccounts(userId: string) {
+  async listBankAccounts(userId: string, country?: string) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
+      where: await receiverWhere(this.prisma, userId, country),
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
     return this.prisma.blindPayBankAccount.findMany({
@@ -248,7 +252,7 @@ export class RampService {
 
   async createBlockchainWallet(dto: CreateBlockchainWalletDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId, dto.country),
     });
     if (!receiver)
       throw new NotFoundException('Receiver not found — create it first');
@@ -287,7 +291,7 @@ export class RampService {
 
   async getOnrampQuote(dto: OnrampQuoteDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId),
       select: { id: true, country: true },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
@@ -315,7 +319,7 @@ export class RampService {
 
   async createOnramp(dto: CreateOnrampDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId),
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
     await this.capabilities.assertAvailable(
@@ -509,7 +513,7 @@ export class RampService {
 
   async getOfframpQuote(dto: OfframpQuoteDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId),
       select: { id: true },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
@@ -537,7 +541,7 @@ export class RampService {
 
   async createOfframp(dto: CreateOfframpDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId: dto.userId },
+      where: await receiverWhere(this.prisma, dto.userId),
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
 

@@ -253,6 +253,12 @@ export class BlindPayService implements OnModuleInit {
    * were asking for. Treating it as an error would make the cleanup job retry
    * forever over something already done.
    *
+   * A BlindPay não devolve 404 para um cliente já apagado: o sandbox respondeu
+   * 500 ao segundo DELETE, e 400 `CUSTOMERS_NOT_FOUND` à consulta (08/12/2026).
+   * Com um cadastro por país (Tranche 2, peça 1c), o vigia repete a exclusão
+   * de todos quando um falha. Por isso, antes de dar erro, a consulta confirma
+   * se o cliente ainda existe.
+   *
    * Deleting the customer is not the same as BlindPay erasing the KYC records —
    * they are a regulated provider with their own retention. That is declared to
    * the user on the consent screen.
@@ -270,7 +276,27 @@ export class BlindPayService implements OnModuleInit {
         );
         return;
       }
+      if (await this.customerGone(receiverId)) {
+        this.logger.log(
+          `BlindPay customer ${receiverId} not found after a failed delete, treating as deleted`,
+        );
+        return;
+      }
       mapBlindPayError(err);
+    }
+  }
+
+  /** Só `true` quando a BlindPay diz que o cliente não existe. */
+  private async customerGone(receiverId: string): Promise<boolean> {
+    try {
+      await this.http.get(
+        `/instances/${this.instanceId}/customers/${receiverId}`,
+      );
+      return false;
+    } catch (err) {
+      if (!axios.isAxiosError(err)) return false;
+      const code = (err.response?.data as { code?: unknown } | undefined)?.code;
+      return err.response?.status === 404 || code === 'CUSTOMERS_NOT_FOUND';
     }
   }
 

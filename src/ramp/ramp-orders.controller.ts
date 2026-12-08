@@ -35,7 +35,7 @@ export class RampOrdersController {
   @ApiOperation({
     summary: 'Cotação de depósito',
     description:
-      'Quanto a pessoa paga, quanto chega na carteira, o câmbio, cada taxa, os limites e a validade. O país vem do cadastro aprovado.',
+      'Quanto a pessoa paga, quanto chega na carteira, o câmbio, cada taxa, os limites e a validade. O país vai no pedido, e vale o cadastro aprovado dele.',
   })
   async quoteDeposit(
     @Body() dto: DepositQuoteDto,

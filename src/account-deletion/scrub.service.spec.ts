@@ -13,6 +13,8 @@ function createService(
   options: {
     wallets?: { id: string; stellarAddress: string }[];
     receiverId?: string | null;
+    /** Um cadastro por país (Tranche 2, peça 1c); no lugar de `receiverId`. */
+    receiverIds?: string[];
     customerId?: string | null;
     gifts?: { id: string; status: string }[];
     blockchainWallets?: { id: string }[];
@@ -21,6 +23,7 @@ function createService(
   const {
     wallets = [{ id: 'w1', stellarAddress: `G${'A'.repeat(55)}` }],
     receiverId = 'r1',
+    receiverIds = receiverId ? [receiverId] : [],
     customerId = 'c1',
     gifts = [],
     blockchainWallets = [{ id: 'bw1' }],
@@ -39,9 +42,7 @@ function createService(
       update: record('walletAccount', 'update'),
     },
     blindPayReceiver: {
-      findUnique: jest
-        .fn()
-        .mockResolvedValue(receiverId ? { id: receiverId } : null),
+      findMany: jest.fn().mockResolvedValue(receiverIds.map((id) => ({ id }))),
       update: record('blindPayReceiver', 'update'),
     },
     blindPayKycAttempt: {
@@ -247,6 +248,17 @@ describe('ScrubService', () => {
       await service.scrub(USER);
 
       expect(dataOf(calls, 'blindPayBankAccount').details).toBe(Prisma.DbNull);
+    });
+
+    it('clears every cadastro, one per country (Tranche 2, peça 1c)', async () => {
+      const { service, tx } = createService({ receiverIds: ['r-br', 'r-mx'] });
+
+      await service.scrub(USER);
+
+      const ids = tx.blindPayReceiver.update.mock.calls.map(
+        ([args]) => (args as { where: { id: string } }).where.id,
+      );
+      expect(ids).toEqual(['r-br', 'r-mx']);
     });
 
     it('skips blindpay entirely when the user never had a receiver', async () => {

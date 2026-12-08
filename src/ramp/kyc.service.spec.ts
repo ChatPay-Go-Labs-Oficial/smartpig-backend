@@ -69,6 +69,8 @@ describe('RampKycService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // Sem país, a busca do cadastro olha os países da conta (peça 1c).
+    mockPrisma.blindPayReceiver.findMany.mockResolvedValue([]);
     mockPrisma.blindPayReceiver.update.mockResolvedValue({
       kycUpdatedAt: new Date('2026-08-04T12:00:00Z'),
       updatedAt: new Date('2026-08-04T12:00:00Z'),
@@ -112,6 +114,7 @@ describe('RampKycService', () => {
     it('marks the user as onboarded only once BlindPay approves', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
+        userId: 'user_1',
         blindpayReceiverId: 're_1',
         country: 'BR',
       });
@@ -125,6 +128,43 @@ describe('RampKycService', () => {
         where: { id: 'user_1' },
         data: { isOnboarded: true },
       });
+    });
+
+    it('pending_review da BlindPay conta como em análise (DT-36)', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_1',
+        userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
+        kycStatus: BlindPayKycStatus.VERIFYING,
+      });
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'pending_review',
+      });
+
+      const result = await service.getKycStatus('user_1');
+
+      expect(result.kycStatus).toBe(BlindPayKycStatus.VERIFYING);
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('com país, consulta o cadastro daquele país (peça 1c)', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_mx',
+        userId: 'user_1',
+        blindpayReceiverId: 're_mx',
+        country: 'MX',
+        kycStatus: BlindPayKycStatus.VERIFYING,
+      });
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'verifying' });
+
+      await service.getKycStatus('user_1', 'mx');
+
+      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
+        where: { userId_country: { userId: 'user_1', country: 'MX' } },
+      });
+      expect(mockPrisma.blindPayReceiver.findMany).not.toHaveBeenCalled();
+      expect(mockBlindPay.getReceiver).toHaveBeenCalledWith('re_mx');
     });
 
     it('does not touch isOnboarded while KYC is still verifying', async () => {
@@ -275,8 +315,26 @@ describe('RampKycService', () => {
           blindpayReceiverId: 're_new',
           kycStatus: BlindPayKycStatus.VERIFYING,
           rejectionReason: null,
+          // A resposta a um pedido do cadastro anterior não vale para o novo.
+          rfiAnsweredAt: null,
         }),
       });
+    });
+
+    it('com país, refaz o cadastro daquele país (peça 1c)', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        ...REJECTED_RECEIVER,
+        kycStatus: BlindPayKycStatus.VERIFYING,
+      });
+
+      await expect(
+        service.resubmitReceiver({ ...RESUBMIT_DTO, country: 'BR' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId_country: { userId: 'user_1', country: 'BR' } },
+        }),
+      );
     });
 
     // Um `tos_id` "can only ever be linked to one customer", e o reenvio cria
@@ -351,6 +409,8 @@ describe('RampKycService', () => {
         where: { id: 'loc_1' },
         data: expect.objectContaining({
           kycStatus: BlindPayKycStatus.VERIFYING,
+          // Guardada para o "em análise de novo" da situação neutra.
+          rfiAnsweredAt: expect.any(Date),
         }),
       });
     });
@@ -689,15 +749,8 @@ describe('RampKycService', () => {
     });
   });
 
-  describe('fileLink (link da foto enviada)', () => {
-    beforeEach(() => {
-      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
-        id: 'loc_1',
-        userId: 'user_1',
-        blindpayReceiverId: 're_1',
-        country: 'BR',
-      });
-    });
+  describe('fileLinkFor (link da foto enviada)', () => {
+    const RECEIVER = { blindpayReceiverId: 're_1' };
 
     it('lê o endereço no cadastro da pessoa e devolve o link de 1 hora', async () => {
       mockBlindPay.getReceiver.mockResolvedValue({
@@ -709,11 +762,8 @@ describe('RampKycService', () => {
         expires_at: '2026-12-08T13:00:00.000Z',
       });
 
-      const link = await service.fileLink('user_1', 'document_front');
+      const link = await service.fileLinkFor(RECEIVER, 'document_front');
 
-      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
-        where: { userId: 'user_1' },
-      });
       expect(mockBlindPay.getReceiver).toHaveBeenCalledWith('re_1');
       expect(mockBlindPay.presignFile).toHaveBeenCalledWith(
         'https://files.blindpay/front.jpg',
@@ -728,17 +778,9 @@ describe('RampKycService', () => {
       mockBlindPay.getReceiver.mockResolvedValue({ id_doc_back_file: null });
 
       await expect(
-        service.fileLink('user_1', 'document_back'),
+        service.fileLinkFor(RECEIVER, 'document_back'),
       ).rejects.toMatchObject({ response: { code: 'KYC_FILE_NOT_FOUND' } });
       expect(mockBlindPay.presignFile).not.toHaveBeenCalled();
-    });
-
-    it('sem cadastro: 404', async () => {
-      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
-
-      await expect(service.fileLink('user_1', 'selfie')).rejects.toThrow(
-        NotFoundException,
-      );
     });
   });
 

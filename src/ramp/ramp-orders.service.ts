@@ -26,6 +26,7 @@ import { RampService } from './ramp.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 import { RampTransitionsService } from './ramp-transitions.service';
+import { receiverWhere } from './kyc-receiver';
 import type { RampProviderAdapter } from './providers/ramp-provider';
 import {
   buildPayerRules,
@@ -127,7 +128,7 @@ export class RampOrdersService {
     dto: DepositQuoteDto,
   ): Promise<RampQuoteResponse> {
     const provider = this.providerFor(dto.provider);
-    const receiver = await this.approvedReceiver(userId);
+    const receiver = await this.approvedReceiver(userId, dto.country);
     const rail = getRampRail(receiver.country);
     const route = await this.capabilities.assertAvailable(
       userId,
@@ -182,7 +183,7 @@ export class RampOrdersService {
     this.assertNotExpired(quote);
 
     const provider = this.providerFor(quote.provider);
-    const receiver = await this.approvedReceiver(userId);
+    const receiver = await this.approvedReceiver(userId, quote.country);
     const rail = getRampRail(receiver.country);
     await this.capabilities.assertAvailable(
       userId,
@@ -266,7 +267,7 @@ export class RampOrdersService {
     dto: WithdrawalQuoteDto,
   ): Promise<RampQuoteResponse> {
     const provider = this.providerFor(dto.provider);
-    const receiver = await this.approvedReceiver(userId);
+    const receiver = await this.approvedReceiver(userId, dto.country);
     const bankAccount = await this.bankAccountFor(receiver, dto.bankAccountId);
     const rail = railForBankAccountType(bankAccount.type);
     const route = await this.capabilities.assertAvailable(
@@ -329,7 +330,7 @@ export class RampOrdersService {
     this.assertNotExpired(quote);
 
     const provider = this.providerFor(quote.provider);
-    const receiver = await this.approvedReceiver(userId);
+    const receiver = await this.approvedReceiver(userId, quote.country);
     const bankAccount = await this.bankAccountFor(
       receiver,
       quote.bankAccountId ?? undefined,
@@ -506,9 +507,10 @@ export class RampOrdersService {
     });
   }
 
-  private async approvedReceiver(userId: string) {
+  /** O cadastro aprovado da conta no país do pedido (peça 1c: um por país). */
+  private async approvedReceiver(userId: string, country: string) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
+      where: await receiverWhere(this.prisma, userId, country),
       include: {
         blockchainWallets: { orderBy: { createdAt: 'desc' } },
       },

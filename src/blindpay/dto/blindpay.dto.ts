@@ -85,6 +85,7 @@ export interface CreateReceiverParams {
 /** Valores de kyc_status devolvidos pela BlindPay. */
 export type BlindPayKycStatusValue =
   | 'verifying'
+  | 'pending_review'
   | 'approved'
   | 'rejected'
   | 'compliance_request'

@@ -184,7 +184,8 @@ model User {
   refreshTokens      RefreshToken[]
   auditLogs          ApiAuditLog[]
   managedVaults      ManagedVault[]
-  blindpayReceiver   BlindPayReceiver?
+  /// Um cadastro por país (peça 1c da Tranche 2).
+  blindpayReceivers  BlindPayReceiver[]
   onrampTxns         OnrampTransaction[]
   offrampTxns        OfframpTransaction[]
   rampQuotes         RampQuote[]
@@ -886,9 +887,11 @@ model ApiAuditLog {
 // BlindPay On/Off Ramp
 // ─────────────────────────────────────────────
 
+/// Cadastro da conta na BlindPay, um por país: trocar o país da conta não
+/// apaga nem muda o cadastro do país anterior.
 model BlindPayReceiver {
   id                 String  @id @default(cuid())
-  userId             String  @unique
+  userId             String
   blindpayReceiverId String  @unique
   name               String
   taxId              String?
@@ -908,6 +911,9 @@ model BlindPayReceiver {
   /// Prazo do pedido de informação aberto (`expires_at` da BlindPay), para o
   /// lembrete de 3 dias antes. Vazio fora do pedido de informação.
   rfiExpiresAt    DateTime?
+  /// Quando a resposta ao pedido de informação passou pelo backend. Vale o
+  /// "em análise de novo" antes de a BlindPay mudar a situação.
+  rfiAnsweredAt   DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -919,6 +925,7 @@ model BlindPayReceiver {
   offrampTxns       OfframpTransaction[]
   kycAttempts       BlindPayKycAttempt[]
 
+  @@unique([userId, country])
   @@index([blindpayReceiverId])
   @@map("blindpay_receivers")
 }
@@ -928,8 +935,8 @@ model BlindPayReceiver {
 /// A BlindPay não permite corrigir o KYC de um customer existente ("To retry
 /// after a rejection, create a brand new customer"), então cada reenvio cria
 /// um customer novo. O row de BlindPayReceiver é atualizado com o novo
-/// blindpayReceiverId e o anterior é arquivado aqui — assim userId continua
-/// @unique e não precisamos de índice único parcial.
+/// blindpayReceiverId e o anterior é arquivado aqui — assim conta e país
+/// continuam únicos e não precisamos de índice único parcial.
 model BlindPayKycAttempt {
   id                 String            @id @default(cuid())
   receiverId         String
