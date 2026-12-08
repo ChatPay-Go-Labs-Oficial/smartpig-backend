@@ -27,6 +27,7 @@ import { PrivyAuthService } from '../auth/privy/privy-auth.service';
 import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
+import { RampWebhookEventsService } from './ramp-webhook-events.service';
 import {
   CreateBankAccountDto,
   CreateBlockchainWalletDto,
@@ -67,6 +68,7 @@ export class RampController {
     private readonly config: ConfigService,
     private readonly accountOwner: AccountOwnerService,
     private readonly privyAuthService: PrivyAuthService,
+    private readonly webhookEvents: RampWebhookEventsService,
   ) {}
 
   // ─── Terms of Service ───────────────────────────────────────────────────────
@@ -471,20 +473,38 @@ export class RampController {
     );
 
     const event = body['webhook_event'] as string | undefined;
+    // O provedor entrega de novo quando não recebe resposta: o aviso já
+    // processado só recebe "recebido".
+    const claim = await this.webhookEvents.claim(
+      'blindpay',
+      svixId,
+      event,
+      body['id'] as string | undefined,
+    );
+    if (!claim) {
+      this.logger.log(`Aviso ${svixId} (${event}) repetido: ignorado`);
+      return { received: true };
+    }
+
+    const trackingPayment = body['tracking_payment'] as
+      | { step?: string | null; provider_status?: string | null }
+      | null
+      | undefined;
     if (event?.startsWith('payin.')) {
-      const trackingPayment = body['tracking_payment'] as
-        | { step?: string | null }
-        | null
-        | undefined;
       await this.rampService.handlePayinWebhook(
         body['id'] as string,
         body['status'] as string,
         trackingPayment?.step,
+        claim.id,
       );
     } else if (event?.startsWith('payout.')) {
       await this.rampService.handlePayoutWebhook(
         body['id'] as string,
         body['status'] as string,
+        {
+          paymentProviderStatus: trackingPayment?.provider_status,
+          webhookEventId: claim.id,
+        },
       );
     } else if (event === 'customer.new' || event === 'customer.update') {
       // Único aviso proativo de aprovação, rejeição ou abertura de RFI.
@@ -496,6 +516,7 @@ export class RampController {
       );
     }
 
+    await this.webhookEvents.markProcessed(claim);
     return { received: true };
   }
 

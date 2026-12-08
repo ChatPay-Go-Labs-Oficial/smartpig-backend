@@ -24,6 +24,7 @@ import type { BlindPayPayerRules } from '../blindpay/dto/blindpay.dto';
 import { RampService } from './ramp.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import { RampTransitionsService } from './ramp-transitions.service';
 import type { RampProviderAdapter } from './providers/ramp-provider';
 import {
   buildPayerRules,
@@ -37,6 +38,7 @@ import {
 } from './ramp-rail-validation';
 import type { RampRail } from './ramp-rails';
 import {
+  isFailedRampStatus,
   isFinalRampStatus,
   toNeutralStatus,
   type NeutralRampStatus,
@@ -113,6 +115,7 @@ export class RampOrdersService {
     private readonly ramp: RampService,
     private readonly blindpay: BlindPayService,
     private readonly blindpayProvider: BlindPayRampProvider,
+    private readonly transitions: RampTransitionsService,
   ) {}
 
   // ─── Depósito ─────────────────────────────────────────────────────────────
@@ -209,26 +212,30 @@ export class RampOrdersService {
           where: { rampQuoteId: quote.id },
         }),
       () =>
-        this.prisma.onrampTransaction.create({
-          data: {
-            idempotencyKey: `onramp-${quote.id}`,
-            userId,
-            receiverId: receiver.id,
-            blockchainWalletId: walletId,
-            blindpayPayinId: deposit.depositRef,
-            blindpayQuoteId: quote.providerQuoteId,
-            fiatCurrency: quote.fiatCurrency,
-            amountBrl: quote.fiatAmount,
-            amountUsdc: quote.usdAmount,
-            pixCode: deposit.pixCode,
-            paymentInstructions: deposit.instructions ?? Prisma.DbNull,
-            // O depósito acabou de nascer: ninguém pagou ainda.
-            status: isFinalRampStatus(deposit.status)
-              ? deposit.status
-              : RampStatus.AWAITING_PAYMENT,
-            provider: provider.id,
-            rampQuoteId: quote.id,
-          },
+        this.prisma.$transaction(async (tx) => {
+          const row = await tx.onrampTransaction.create({
+            data: {
+              idempotencyKey: `onramp-${quote.id}`,
+              userId,
+              receiverId: receiver.id,
+              blockchainWalletId: walletId,
+              blindpayPayinId: deposit.depositRef,
+              blindpayQuoteId: quote.providerQuoteId,
+              fiatCurrency: quote.fiatCurrency,
+              amountBrl: quote.fiatAmount,
+              amountUsdc: quote.usdAmount,
+              pixCode: deposit.pixCode,
+              paymentInstructions: deposit.instructions ?? Prisma.DbNull,
+              // O depósito acabou de nascer: ninguém pagou ainda.
+              status: isFinalRampStatus(deposit.status)
+                ? deposit.status
+                : RampStatus.AWAITING_PAYMENT,
+              provider: provider.id,
+              rampQuoteId: quote.id,
+            },
+          });
+          await this.transitions.recordCreated(tx, 'onramp', row);
+          return row;
         }),
     );
     return this.toDepositResponse(txn);
@@ -347,23 +354,27 @@ export class RampOrdersService {
           where: { rampQuoteId: quote.id },
         }),
       () =>
-        this.prisma.offrampTransaction.create({
-          data: {
-            idempotencyKey: `offramp-${quote.id}`,
-            userId,
-            receiverId: receiver.id,
-            bankAccountId: bankAccount.id,
-            blindpayQuoteId: quote.providerQuoteId,
-            // Milionésimos de dólar, como no saque de hoje.
-            amountUsdc: quote.usdAmount.mul(10_000),
-            fiatCurrency: quote.fiatCurrency,
-            amountBrl: quote.fiatAmount,
-            senderWalletAddress: senderAddress,
-            unsignedDelegationXdr: signing.delegationXdr,
-            status: RampStatus.DELEGATION_NEEDED,
-            provider: provider.id,
-            rampQuoteId: quote.id,
-          },
+        this.prisma.$transaction(async (tx) => {
+          const row = await tx.offrampTransaction.create({
+            data: {
+              idempotencyKey: `offramp-${quote.id}`,
+              userId,
+              receiverId: receiver.id,
+              bankAccountId: bankAccount.id,
+              blindpayQuoteId: quote.providerQuoteId,
+              // Milionésimos de dólar, como no saque de hoje.
+              amountUsdc: quote.usdAmount.mul(10_000),
+              fiatCurrency: quote.fiatCurrency,
+              amountBrl: quote.fiatAmount,
+              senderWalletAddress: senderAddress,
+              unsignedDelegationXdr: signing.delegationXdr,
+              status: RampStatus.DELEGATION_NEEDED,
+              provider: provider.id,
+              rampQuoteId: quote.id,
+            },
+          });
+          await this.transitions.recordCreated(tx, 'offramp', row);
+          return row;
         }),
     );
     return this.toWithdrawalResponse(txn, signing.trustlineXdr);
@@ -734,7 +745,7 @@ export class RampOrdersService {
           : null,
       signing: null,
       estimatedArrival: null,
-      failure: failureOf(txn.status),
+      failure: failureOf(txn),
       createdAt: txn.createdAt.toISOString(),
       completedAt: txn.completedAt?.toISOString() ?? null,
     };
@@ -762,7 +773,7 @@ export class RampOrdersService {
           ? { delegationXdr: txn.unsignedDelegationXdr, trustlineXdr }
           : null,
       estimatedArrival,
-      failure: failureOf(txn.status),
+      failure: failureOf(txn),
       createdAt: txn.createdAt.toISOString(),
       completedAt: txn.completedAt?.toISOString() ?? null,
     };
@@ -804,9 +815,14 @@ function railForCurrency(currency: string): RampRail | null {
   return null;
 }
 
-/** Até a 2d gravar o motivo, a falha volta sem detalhe. */
-function failureOf(status: RampStatus): { code: string } | null {
-  return status === RampStatus.FAILED ? { code: 'UNKNOWN' } : null;
+/** Motivo da falha ou do estorno, gravado na mudança de estado. */
+function failureOf(txn: {
+  status: RampStatus;
+  failureCode: string | null;
+}): { code: string } | null {
+  return isFailedRampStatus(txn.status)
+    ? { code: txn.failureCode ?? 'PROVIDER_FAILED' }
+    : null;
 }
 
 function renamePayerFields(err: unknown): unknown {

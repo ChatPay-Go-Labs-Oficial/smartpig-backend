@@ -7,6 +7,8 @@ import { RampCapabilitiesAdminController } from './ramp-capabilities.admin.contr
 import { RampOrdersService } from './ramp-orders.service';
 import { RampOrdersController } from './ramp-orders.controller';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import { RampTransitionsService } from './ramp-transitions.service';
+import { RampWebhookEventsService } from './ramp-webhook-events.service';
 import { BlindPayModule } from '../blindpay/blindpay.module';
 import { WalletsModule } from '../wallets/wallets.module';
 import { AuthModule } from '../auth/auth.module';
@@ -20,6 +22,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RampCapabilitiesService,
     RampOrdersService,
     BlindPayRampProvider,
+    RampTransitionsService,
+    RampWebhookEventsService,
   ],
   controllers: [
     RampController,

@@ -716,7 +716,9 @@ describe('EligibilityService', () => {
       expect(prisma.onrampTransaction.count).toHaveBeenCalledWith({
         where: {
           userId: USER,
-          status: { in: ['PENDING', 'AWAITING_PAYMENT', 'PROCESSING'] },
+          status: {
+            in: ['PENDING', 'AWAITING_PAYMENT', 'PROCESSING', 'ON_HOLD'],
+          },
         },
       });
     });
@@ -729,7 +731,9 @@ describe('EligibilityService', () => {
       expect(prisma.offrampTransaction.count).toHaveBeenCalledWith({
         where: {
           userId: USER,
-          status: { in: ['PENDING', 'DELEGATION_NEEDED', 'PROCESSING'] },
+          status: {
+            in: ['PENDING', 'DELEGATION_NEEDED', 'PROCESSING', 'ON_HOLD'],
+          },
         },
       });
     });

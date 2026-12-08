@@ -19,15 +19,26 @@ import {
   OnrampQuoteDto,
   SubmitOfframpDto,
 } from './dto/ramp.dto';
-import { Prisma, RampDirection, RampStatus } from '@prisma/client';
-import { NotificationsService } from '../notifications/notifications.service';
+import {
+  Prisma,
+  RampDirection,
+  RampEventSource,
+  RampStatus,
+} from '@prisma/client';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 import {
+  depositFailureCode,
   isFinalRampStatus,
   mapPayinStatus,
   mapPayoutStatus,
+  withdrawalFailureCode,
 } from './ramp-status';
+import {
+  OFFRAMP_USDC_SCALE,
+  ONRAMP_USDC_SCALE,
+  RampTransitionsService,
+} from './ramp-transitions.service';
 import {
   assertEnhancedFields,
   assertIdDocAllowed,
@@ -42,14 +53,6 @@ import {
   type PaymentInstructions,
 } from './ramp-rail-validation';
 
-/**
- * Unidade do `amountUsdc` gravado em cada direção. O onramp guarda o
- * `receiver_amount` da cotação da BlindPay, em centavos; o offramp guarda o
- * valor do DTO, em micro-USDC. Quem mostra o valor divide por estas escalas.
- */
-const ONRAMP_USDC_SCALE = 100;
-const OFFRAMP_USDC_SCALE = 1_000_000;
-
 @Injectable()
 export class RampService {
   private readonly logger = new Logger(RampService.name);
@@ -58,9 +61,9 @@ export class RampService {
     private readonly prisma: PrismaService,
     private readonly blindpay: BlindPayService,
     private readonly stellarService: StellarService,
-    private readonly notifications: NotificationsService,
     private readonly capabilities: RampCapabilitiesService,
     private readonly provider: BlindPayRampProvider,
+    private readonly transitions: RampTransitionsService,
   ) {}
 
   // ─── Receiver ──────────────────────────────────────────────────────────────
@@ -350,26 +353,30 @@ export class RampService {
       );
     }
 
-    return this.prisma.onrampTransaction.create({
-      data: {
-        idempotencyKey: `onramp-${dto.userId}-${Date.now()}`,
-        userId: dto.userId,
-        receiverId: receiver.id,
-        blockchainWalletId: wallet.id,
-        blindpayPayinId: payin.id,
-        blindpayQuoteId: quote.id,
-        fiatCurrency: rail.currency,
-        // quote.sender_amount (não o valor do DTO) porque ele fica undefined
-        // no fluxo de amountUsd — e mesmo no fluxo fiat é o valor que a
-        // BlindPay efetivamente cobrou, não o que o cliente mandou. Unidades
-        // menores de fiatCurrency, apesar do nome.
-        amountBrl: quote.sender_amount,
-        amountUsdc: quote.receiver_amount,
-        // pixCode segue existindo para o app atual; fora do Pix fica null.
-        pixCode: rail.payinMethod === 'pix' ? payin.pix_code : null,
-        paymentInstructions: paymentInstructions ?? Prisma.DbNull,
-        status: RampStatus.AWAITING_PAYMENT,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.onrampTransaction.create({
+        data: {
+          idempotencyKey: `onramp-${dto.userId}-${Date.now()}`,
+          userId: dto.userId,
+          receiverId: receiver.id,
+          blockchainWalletId: wallet.id,
+          blindpayPayinId: payin.id,
+          blindpayQuoteId: quote.id,
+          fiatCurrency: rail.currency,
+          // quote.sender_amount (não o valor do DTO) porque ele fica undefined
+          // no fluxo de amountUsd — e mesmo no fluxo fiat é o valor que a
+          // BlindPay efetivamente cobrou, não o que o cliente mandou. Unidades
+          // menores de fiatCurrency, apesar do nome.
+          amountBrl: quote.sender_amount,
+          amountUsdc: quote.receiver_amount,
+          // pixCode segue existindo para o app atual; fora do Pix fica null.
+          pixCode: rail.payinMethod === 'pix' ? payin.pix_code : null,
+          paymentInstructions: paymentInstructions ?? Prisma.DbNull,
+          status: RampStatus.AWAITING_PAYMENT,
+        },
+      });
+      await this.transitions.recordCreated(tx, 'onramp', row);
+      return row;
     });
   }
 
@@ -488,19 +495,11 @@ export class RampService {
       }
     }
 
-    if (status !== txn.status) {
-      await this.prisma.onrampTransaction.update({
-        where: { id: txn.id },
-        data: {
-          status,
-          completedAt: ['COMPLETED', 'FAILED', 'REFUNDED'].includes(status)
-            ? new Date()
-            : undefined,
-        },
-      });
-      this.logger.log(`Onramp ${txn.id} synced: ${txn.status} → ${status}`);
-      await this.notifyRampTransition('onramp', txn, status);
-    }
+    await this.transitions.deposit(txn, {
+      status,
+      source: RampEventSource.SYNC,
+      failureCode: depositFailureCode(payin.tracking_payment?.step),
+    });
 
     return this.prisma.onrampTransaction.findUnique({ where: { id: txn.id } });
   }
@@ -574,21 +573,25 @@ export class RampService {
       dto.senderWalletAddress,
     );
 
-    const txn = await this.prisma.offrampTransaction.create({
-      data: {
-        idempotencyKey: `offramp-${dto.userId}-${Date.now()}`,
-        userId: dto.userId,
-        receiverId: receiver.id,
-        bankAccountId: bankAccount.id,
-        blindpayQuoteId: quote.id,
-        amountUsdc: dto.amountUsdc,
-        fiatCurrency,
-        // Unidades menores de fiatCurrency, apesar do nome.
-        amountBrl: quote.receiver_amount,
-        senderWalletAddress: dto.senderWalletAddress,
-        unsignedDelegationXdr: delegation.transaction_hash,
-        status: RampStatus.DELEGATION_NEEDED,
-      },
+    const txn = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.offrampTransaction.create({
+        data: {
+          idempotencyKey: `offramp-${dto.userId}-${Date.now()}`,
+          userId: dto.userId,
+          receiverId: receiver.id,
+          bankAccountId: bankAccount.id,
+          blindpayQuoteId: quote.id,
+          amountUsdc: dto.amountUsdc,
+          fiatCurrency,
+          // Unidades menores de fiatCurrency, apesar do nome.
+          amountBrl: quote.receiver_amount,
+          senderWalletAddress: dto.senderWalletAddress,
+          unsignedDelegationXdr: delegation.transaction_hash,
+          status: RampStatus.DELEGATION_NEEDED,
+        },
+      });
+      await this.transitions.recordCreated(tx, 'offramp', row);
+      return row;
     });
 
     return {
@@ -694,14 +697,14 @@ export class RampService {
       signed_transaction: feeBumpXdr,
     });
 
-    return this.prisma.offrampTransaction.update({
-      where: { id },
-      data: {
+    return this.transitions.withdrawal(
+      txn,
+      { status: RampStatus.PROCESSING, source: RampEventSource.APP },
+      {
         blindpayPayoutId: payout.id,
         signedDelegationHash: dto.signedDelegationHash,
-        status: RampStatus.PROCESSING,
       },
-    });
+    );
   }
 
   async getOfframp(id: string, userId: string) {
@@ -727,19 +730,13 @@ export class RampService {
     }
 
     const payout = await this.blindpay.getPayout(txn.blindpayPayoutId);
-    const status = mapPayoutStatus(payout.status);
-
-    if (status !== txn.status) {
-      await this.prisma.offrampTransaction.update({
-        where: { id: txn.id },
-        data: {
-          status,
-          completedAt: isFinalRampStatus(status) ? new Date() : undefined,
-        },
-      });
-      this.logger.log(`Offramp ${txn.id} synced: ${txn.status} → ${status}`);
-      await this.notifyRampTransition('offramp', txn, status);
-    }
+    await this.transitions.withdrawal(txn, {
+      status: mapPayoutStatus(payout.status),
+      source: RampEventSource.SYNC,
+      failureCode: withdrawalFailureCode(
+        payout.tracking_payment?.provider_status,
+      ),
+    });
 
     return this.prisma.offrampTransaction.findUnique({ where: { id: txn.id } });
   }
@@ -750,6 +747,7 @@ export class RampService {
     payinId: string,
     bpStatus: string,
     paymentStep?: string | null,
+    webhookEventId?: string | null,
   ) {
     const txn = await this.prisma.onrampTransaction.findUnique({
       where: { blindpayPayinId: payinId },
@@ -768,18 +766,18 @@ export class RampService {
       status,
     );
 
-    await this.prisma.onrampTransaction.update({
-      where: { id: txn.id },
-      data: {
-        status,
-        ...(paymentInstructions ? { paymentInstructions } : {}),
-        completedAt: ['COMPLETED', 'FAILED', 'REFUNDED'].includes(status)
-          ? new Date()
-          : undefined,
-      },
+    if (paymentInstructions) {
+      await this.prisma.onrampTransaction.update({
+        where: { id: txn.id },
+        data: { paymentInstructions },
+      });
+    }
+    await this.transitions.deposit(txn, {
+      status,
+      source: RampEventSource.WEBHOOK,
+      failureCode: depositFailureCode(paymentStep),
+      webhookEventId,
     });
-    this.logger.log(`Onramp ${txn.id} updated to ${status}`);
-    await this.notifyRampTransition('onramp', txn, status);
   }
 
   /**
@@ -810,7 +808,15 @@ export class RampService {
     }
   }
 
-  async handlePayoutWebhook(payoutId: string, bpStatus: string) {
+  async handlePayoutWebhook(
+    payoutId: string,
+    bpStatus: string,
+    details: {
+      /** `tracking_payment.provider_status`: `failed` quando o banco recusou. */
+      paymentProviderStatus?: string | null;
+      webhookEventId?: string | null;
+    } = {},
+  ) {
     const txn = await this.prisma.offrampTransaction.findUnique({
       where: { blindpayPayoutId: payoutId },
     });
@@ -819,51 +825,11 @@ export class RampService {
       return;
     }
 
-    const status = mapPayoutStatus(bpStatus);
-    await this.prisma.offrampTransaction.update({
-      where: { id: txn.id },
-      data: {
-        status,
-        completedAt: isFinalRampStatus(status) ? new Date() : undefined,
-      },
-    });
-    this.logger.log(`Offramp ${txn.id} updated to ${status}`);
-    await this.notifyRampTransition('offramp', txn, status);
-  }
-
-  /**
-   * Push de conclusão/falha, só na transição para um status final e sempre
-   * depois de o status estar gravado. O webhook e o sync manual podem ver a
-   * mesma transição; o dedupeKey garante um único push. REFUNDED conta como
-   * falha para o usuário: o dinheiro voltou e o depósito não aconteceu.
-   */
-  private async notifyRampTransition(
-    kind: 'onramp' | 'offramp',
-    txn: {
-      id: string;
-      userId: string;
-      status: RampStatus;
-      amountUsdc?: Prisma.Decimal | null;
-    },
-    next: RampStatus,
-  ): Promise<void> {
-    if (next === txn.status) return;
-    const outcome =
-      next === RampStatus.COMPLETED
-        ? 'COMPLETED'
-        : next === RampStatus.FAILED || next === RampStatus.REFUNDED
-          ? 'FAILED'
-          : null;
-    if (!outcome) return;
-
-    const prefix = kind === 'onramp' ? 'ONRAMP' : 'OFFRAMP';
-    const scale = kind === 'onramp' ? ONRAMP_USDC_SCALE : OFFRAMP_USDC_SCALE;
-    await this.notifications.notify({
-      userId: txn.userId,
-      type: `${prefix}_${outcome}`,
-      dedupeKey: `${kind}:${txn.id}:${outcome}`,
-      data: { [`${kind}Id`]: txn.id },
-      details: { amount: txn.amountUsdc?.div(scale), asset: 'USDC' },
+    await this.transitions.withdrawal(txn, {
+      status: mapPayoutStatus(bpStatus),
+      source: RampEventSource.WEBHOOK,
+      failureCode: withdrawalFailureCode(details.paymentProviderStatus),
+      webhookEventId: details.webhookEventId,
     });
   }
 }

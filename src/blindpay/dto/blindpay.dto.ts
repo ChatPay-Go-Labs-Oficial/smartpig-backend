@@ -327,6 +327,8 @@ export interface CreatePayoutStellarParams {
 export interface BlindPayTrackingStep {
   step?: string | null;
   status?: string | null;
+  /** No saque, `failed` quando o banco recusou a transferência. */
+  provider_status?: string | null;
   estimated_time_of_arrival?: string | null;
 }
 

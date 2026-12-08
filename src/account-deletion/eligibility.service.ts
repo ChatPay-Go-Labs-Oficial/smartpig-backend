@@ -39,12 +39,14 @@ const IN_FLIGHT_ONRAMP: RampStatus[] = [
   RampStatus.PENDING,
   RampStatus.AWAITING_PAYMENT,
   RampStatus.PROCESSING,
+  RampStatus.ON_HOLD,
 ];
 
 const IN_FLIGHT_OFFRAMP: RampStatus[] = [
   RampStatus.PENDING,
   RampStatus.DELEGATION_NEEDED,
   RampStatus.PROCESSING,
+  RampStatus.ON_HOLD,
 ];
 
 const IN_FLIGHT_ETHERFUSE: EtherfuseOrderStatus[] = [

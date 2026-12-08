@@ -46,6 +46,8 @@ enum RampStatus {
   PENDING
   AWAITING_PAYMENT
   PROCESSING
+  /// Retida pelo provedor para revisão; segue em andamento.
+  ON_HOLD
   DELEGATION_NEEDED
   COMPLETED
   FAILED
@@ -63,6 +65,14 @@ enum RampAvailability {
   ENABLED
   DISABLED
   RESTRICTED
+}
+
+/// Quem mudou o estado de um depósito ou saque.
+enum RampEventSource {
+  WEBHOOK
+  SYNC
+  APP
+  RECONCILIATION
 }
 
 enum EtherfuseKycStatus {
@@ -985,6 +995,8 @@ model OnrampTransaction {
   paymentInstructions Json?
   status              RampStatus @default(PENDING)
   errorMessage        String?
+  /// Motivo da falha ou do estorno, em código nosso (ramp-status.ts).
+  failureCode         String?
   /// Provedor que atende o depósito.
   provider            String     @default("blindpay")
   /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um depósito.
@@ -1021,6 +1033,8 @@ model OfframpTransaction {
   signedDelegationHash  String?
   status                RampStatus @default(PENDING)
   errorMessage          String?
+  /// Motivo da falha ou do estorno, em código nosso (ramp-status.ts).
+  failureCode           String?
   /// Provedor que atende o saque.
   provider              String     @default("blindpay")
   /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um saque.
@@ -1094,6 +1108,43 @@ model RampQuote {
 
   @@index([userId, createdAt])
   @@map("ramp_quotes")
+}
+
+/// Trilha de auditoria: cada mudança de estado de depósito e saque, com a
+/// origem. Só ids e estados, sem dado pessoal.
+model RampStatusEvent {
+  id             String          @id @default(cuid())
+  direction      RampDirection
+  /// onramp_transactions.id ou offramp_transactions.id, conforme o sentido.
+  transactionId  String
+  /// Vazio na criação.
+  fromStatus     RampStatus?
+  toStatus       RampStatus
+  source         RampEventSource
+  /// Aviso que trouxe a mudança (ramp_webhook_events.id), quando veio de aviso.
+  webhookEventId String?
+  createdAt      DateTime        @default(now())
+
+  @@index([direction, transactionId, createdAt])
+  @@map("ramp_status_events")
+}
+
+/// Avisos recebidos dos provedores de rampa. O id do aviso é único por
+/// provedor: o repetido não é processado de novo.
+model RampWebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  /// Id do aviso no provedor (svix-id na BlindPay).
+  eventId     String
+  eventType   String?
+  /// Id do recurso no provedor (payin, payout, customer).
+  resourceId  String?
+  receivedAt  DateTime  @default(now())
+  /// Vazio enquanto não terminou de processar: a nova entrega processa de novo.
+  processedAt DateTime?
+
+  @@unique([provider, eventId])
+  @@map("ramp_webhook_events")
 }
 
 // ─────────────────────────────────────────────

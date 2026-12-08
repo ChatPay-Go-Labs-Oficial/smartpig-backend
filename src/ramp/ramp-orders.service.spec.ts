@@ -116,6 +116,11 @@ function createHarness() {
       ),
     },
   };
+  // A criação grava a primeira linha da trilha na mesma transação.
+  (prisma as any).$transaction = jest.fn((cb: (tx: unknown) => unknown) =>
+    cb(prisma),
+  );
+  const transitions = { recordCreated: jest.fn().mockResolvedValue({}) };
   const capabilities = {
     assertAvailable: jest.fn().mockResolvedValue(ROUTE),
   };
@@ -142,8 +147,17 @@ function createHarness() {
     ramp as any,
     blindpay as any,
     provider as any,
+    transitions as any,
   );
-  return { service, prisma, capabilities, ramp, blindpay, provider };
+  return {
+    service,
+    prisma,
+    capabilities,
+    ramp,
+    blindpay,
+    provider,
+    transitions,
+  };
 }
 
 async function bodyOf(promise: Promise<unknown>) {
@@ -425,7 +439,7 @@ describe('RampOrdersService', () => {
     });
 
     it('cria esperando pagamento, com as instruções e sem id do provedor', async () => {
-      const { service, prisma, provider } = createHarness();
+      const { service, prisma, provider, transitions } = createHarness();
       prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
       provider.createDeposit.mockResolvedValue({
@@ -445,6 +459,14 @@ describe('RampOrdersService', () => {
           provider: 'blindpay',
         }),
       });
+      expect(transitions.recordCreated).toHaveBeenCalledWith(
+        prisma,
+        'onramp',
+        expect.objectContaining({
+          id: 'dep_1',
+          status: RampStatus.AWAITING_PAYMENT,
+        }),
+      );
       expect(deposit).toMatchObject({
         id: 'dep_1',
         direction: 'deposit',
@@ -515,6 +537,7 @@ describe('RampOrdersService', () => {
       ramp.syncOnrampFromBlindPay.mockResolvedValue({
         ...open,
         status: RampStatus.FAILED,
+        failureCode: 'PAYMENT_NOT_RECEIVED',
         completedAt: new Date(),
       });
 
@@ -522,8 +545,36 @@ describe('RampOrdersService', () => {
 
       expect(ramp.syncOnrampFromBlindPay).toHaveBeenCalledWith('dep_1', 'u1');
       expect(deposit.status).toBe('failed');
-      expect(deposit.failure).toEqual({ code: 'UNKNOWN' });
+      expect(deposit.failure).toEqual({ code: 'PAYMENT_NOT_RECEIVED' });
     });
+
+    it.each([
+      [RampStatus.REFUNDED, null, 'refunded', { code: 'PROVIDER_FAILED' }],
+      [RampStatus.ON_HOLD, null, 'on_hold', null],
+      [RampStatus.COMPLETED, null, 'completed', null],
+    ])(
+      '%s volta como %s, com o motivo só em falha e estorno',
+      async (stored, failureCode, status, failure) => {
+        const { service, prisma } = createHarness();
+        prisma.onrampTransaction.findFirst.mockResolvedValue({
+          id: 'dep_1',
+          status: stored,
+          failureCode,
+          blindpayPayinId: null,
+          fiatCurrency: 'MXN',
+          amountBrl: D(20000),
+          amountUsdc: D(1050),
+          paymentInstructions: null,
+          createdAt: new Date(),
+          completedAt: null,
+        });
+
+        const deposit = await service.getDeposit('u1', 'dep_1');
+
+        expect(deposit.status).toBe(status);
+        expect(deposit.failure).toEqual(failure);
+      },
+    );
 
     it('de outra conta → não encontrado', async () => {
       const { service, prisma } = createHarness();
@@ -568,7 +619,7 @@ describe('RampOrdersService', () => {
     });
 
     it('cria esperando assinatura, com a autorização e a linha de confiança', async () => {
-      const { service, prisma, provider } = createHarness();
+      const { service, prisma, provider, transitions } = createHarness();
       prisma.rampQuote.findFirst.mockResolvedValue(
         storedQuote({
           direction: RampDirection.WITHDRAW,
@@ -595,6 +646,14 @@ describe('RampOrdersService', () => {
       // Milionésimos de dólar, como no saque de hoje: US$ 20.
       expect(data.amountUsdc.toString()).toBe('20000000');
       expect(data.status).toBe(RampStatus.DELEGATION_NEEDED);
+      expect(transitions.recordCreated).toHaveBeenCalledWith(
+        prisma,
+        'offramp',
+        expect.objectContaining({
+          id: 'saq_1',
+          status: RampStatus.DELEGATION_NEEDED,
+        }),
+      );
       expect(withdrawal).toMatchObject({
         direction: 'withdrawal',
         status: 'awaiting_signature',

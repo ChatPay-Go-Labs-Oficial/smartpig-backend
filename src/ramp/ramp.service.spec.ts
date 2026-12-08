@@ -13,6 +13,7 @@ import { Prisma, RampDirection, RampStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import { RampTransitionsService } from './ramp-transitions.service';
 
 const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
 // Rota liberada por padrão; os testes de rota desligada trocam por um erro.
@@ -57,6 +58,8 @@ const mockPrisma = {
     findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    // Mudança de estado: confere o estado lido; 1 = gravou.
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
   offrampTransaction: {
     findFirst: jest.fn(),
@@ -64,11 +67,16 @@ const mockPrisma = {
     findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    // Mudança de estado: confere o estado lido; 1 = gravou.
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
   user: {
     findUnique: jest.fn(),
     findFirst: jest.fn(),
     update: jest.fn(),
+  },
+  rampStatusEvent: {
+    create: jest.fn().mockResolvedValue({}),
   },
   $transaction: jest.fn(),
 };
@@ -103,6 +111,7 @@ describe('RampService', () => {
       providers: [
         RampService,
         BlindPayRampProvider,
+        RampTransitionsService,
         { provide: BlindPayService, useValue: mockBlindPayService },
         { provide: StellarService, useValue: mockStellarService },
         { provide: PrismaService, useValue: mockPrisma },
@@ -631,7 +640,7 @@ describe('RampService', () => {
         id: 'po_1',
         status: 'processing',
       });
-      mockPrisma.offrampTransaction.update.mockResolvedValue({
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
         id: 'of1',
         status: RampStatus.PROCESSING,
         blindpayPayoutId: 'po_1',
@@ -643,6 +652,24 @@ describe('RampService', () => {
       });
 
       expect(result.status).toBe(RampStatus.PROCESSING);
+      // Só grava se ainda estiver esperando a assinatura, e deixa a trilha.
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: { id: 'of1', status: RampStatus.DELEGATION_NEEDED },
+        data: expect.objectContaining({
+          status: RampStatus.PROCESSING,
+          blindpayPayoutId: 'po_1',
+          signedDelegationHash: 'abc123',
+        }),
+      });
+      expect(mockPrisma.rampStatusEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          direction: RampDirection.WITHDRAW,
+          transactionId: 'of1',
+          fromStatus: RampStatus.DELEGATION_NEEDED,
+          toStatus: RampStatus.PROCESSING,
+          source: 'APP',
+        }),
+      });
       expect(mockStellarService.buildSponsoredFeeBumpXdr).toHaveBeenCalledWith(
         'abc123',
         'AAAA...unsigned',
@@ -659,16 +686,83 @@ describe('RampService', () => {
 
   describe('handlePayinWebhook', () => {
     it('updates onramp transaction status to COMPLETED', async () => {
-      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({ id: 'or1' });
-      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+      });
 
-      await service.handlePayinWebhook('pi_1', 'completed');
+      await service.handlePayinWebhook('pi_1', 'completed', 'completed', 'wh1');
 
-      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+      expect(mockPrisma.onrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: { id: 'or1', status: RampStatus.PROCESSING },
+        data: expect.objectContaining({
+          status: RampStatus.COMPLETED,
+          completedAt: expect.any(Date),
+        }),
+      });
+      expect(mockPrisma.rampStatusEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          direction: RampDirection.DEPOSIT,
+          fromStatus: RampStatus.PROCESSING,
+          toStatus: RampStatus.COMPLETED,
+          source: 'WEBHOOK',
+          webhookEventId: 'wh1',
+        }),
+      });
+    });
+
+    it('aviso atrasado não desfaz o concluído', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.COMPLETED,
+        paymentInstructions: { method: 'pix', pixCode: 'x' },
+      });
+
+      await service.handlePayinWebhook('pi_1', 'processing', 'on_hold');
+
+      expect(mockPrisma.onrampTransaction.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.rampStatusEvent.create).not.toHaveBeenCalled();
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('falha sem o pagamento grava "pagamento não chegou"', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        paymentInstructions: { method: 'pix', pixCode: 'x' },
+      });
+
+      await service.handlePayinWebhook('pi_1', 'failed', 'on_hold');
+
+      expect(mockPrisma.onrampTransaction.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ status: RampStatus.COMPLETED }),
+          data: expect.objectContaining({
+            status: RampStatus.FAILED,
+            failureCode: 'PAYMENT_NOT_RECEIVED',
+          }),
         }),
       );
+    });
+
+    it('retido vira ON_HOLD, sem notificar', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+        paymentInstructions: { method: 'pix', pixCode: 'x' },
+      });
+
+      await service.handlePayinWebhook('pi_1', 'on_hold', 'completed');
+
+      expect(mockPrisma.onrampTransaction.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: RampStatus.ON_HOLD }),
+        }),
+      );
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
     });
 
     it('notifica ONRAMP_COMPLETED depois de persistir a transição', async () => {
@@ -680,11 +774,11 @@ describe('RampService', () => {
         amountUsdc: new Prisma.Decimal('5000'),
       });
       const order: string[] = [];
-      mockPrisma.onrampTransaction.update.mockImplementation(() => {
+      mockPrisma.onrampTransaction.updateMany.mockImplementationOnce(() => {
         order.push('update');
-        return Promise.resolve({});
+        return Promise.resolve({ count: 1 });
       });
-      mockNotifications.notify.mockImplementation(() => {
+      mockNotifications.notify.mockImplementationOnce(() => {
         order.push('notify');
         return Promise.resolve();
       });
@@ -739,13 +833,9 @@ describe('RampService', () => {
 
       await service.handlePayinWebhook('pi_1', 'processing', 'on_hold');
 
-      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            status: RampStatus.AWAITING_PAYMENT,
-          }),
-        }),
-      );
+      // Já estava esperando pagamento: nada muda, nada é gravado.
+      expect(mockPrisma.onrampTransaction.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.onrampTransaction.update).not.toHaveBeenCalled();
     });
 
     it('refunded vira ONRAMP_FAILED', async () => {
@@ -789,15 +879,18 @@ describe('RampService', () => {
       await service.handlePayinWebhook('pi_1', 'processing');
 
       expect(mockBlindPayService.getPayin).toHaveBeenCalledWith('pi_1');
-      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith({
+        where: { id: 'or1' },
+        data: {
+          paymentInstructions: {
+            method: 'spei',
+            clabe: '646180000000000000',
+          },
+        },
+      });
+      expect(mockPrisma.onrampTransaction.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({
-            status: RampStatus.PROCESSING,
-            paymentInstructions: {
-              method: 'spei',
-              clabe: '646180000000000000',
-            },
-          }),
+          data: expect.objectContaining({ status: RampStatus.PROCESSING }),
         }),
       );
     });
@@ -847,7 +940,7 @@ describe('RampService', () => {
 
       await service.handlePayinWebhook('pi_1', 'processing');
 
-      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+      expect(mockPrisma.onrampTransaction.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ status: RampStatus.PROCESSING }),
         }),
@@ -857,14 +950,81 @@ describe('RampService', () => {
 
   describe('handlePayoutWebhook', () => {
     it('updates offramp transaction status to FAILED', async () => {
-      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({ id: 'of1' });
-      mockPrisma.offrampTransaction.update.mockResolvedValue({});
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+      });
+
+      await service.handlePayoutWebhook('po_1', 'failed', {
+        paymentProviderStatus: 'failed',
+        webhookEventId: 'wh2',
+      });
+
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: { id: 'of1', status: RampStatus.PROCESSING },
+        data: expect.objectContaining({
+          status: RampStatus.FAILED,
+          failureCode: 'BANK_TRANSFER_FAILED',
+        }),
+      });
+      expect(mockPrisma.rampStatusEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          direction: RampDirection.WITHDRAW,
+          toStatus: RampStatus.FAILED,
+          source: 'WEBHOOK',
+          webhookEventId: 'wh2',
+        }),
+      });
+    });
+
+    it('estorno depois da falha é aceito; o push não se repete', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.FAILED,
+      });
+
+      await service.handlePayoutWebhook('po_1', 'refunded');
+
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'of1', status: RampStatus.FAILED },
+          data: expect.objectContaining({ status: RampStatus.REFUNDED }),
+        }),
+      );
+      // Mesmo dedupeKey da falha: a pessoa não recebe dois avisos.
+      expect(mockNotifications.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ dedupeKey: 'offramp:of1:FAILED' }),
+      );
+    });
+
+    it('concluído não vira falha com aviso atrasado', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.COMPLETED,
+      });
 
       await service.handlePayoutWebhook('po_1', 'failed');
+      await service.handlePayoutWebhook('po_1', 'processing');
 
-      expect(mockPrisma.offrampTransaction.update).toHaveBeenCalledWith(
+      expect(mockPrisma.offrampTransaction.updateMany).not.toHaveBeenCalled();
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('retido vira ON_HOLD', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+      });
+
+      await service.handlePayoutWebhook('po_1', 'on_hold');
+
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ status: RampStatus.FAILED }),
+          data: expect.objectContaining({ status: RampStatus.ON_HOLD }),
         }),
       );
     });
@@ -880,11 +1040,12 @@ describe('RampService', () => {
 
       await service.handlePayoutWebhook('po_1', 'refunded');
 
-      expect(mockPrisma.offrampTransaction.update).toHaveBeenCalledWith(
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             status: RampStatus.REFUNDED,
             completedAt: expect.any(Date),
+            failureCode: 'PROVIDER_FAILED',
           }),
         }),
       );
@@ -958,6 +1119,47 @@ describe('RampService', () => {
         expect.objectContaining({
           type: 'ONRAMP_COMPLETED',
           dedupeKey: 'onramp:or1:COMPLETED',
+        }),
+      );
+      expect(mockPrisma.rampStatusEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ source: 'SYNC' }),
+      });
+    });
+
+    it('a sincronização também não desfaz o concluído', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.COMPLETED,
+        blindpayPayoutId: 'po_1',
+      });
+      mockBlindPayService.getPayout.mockResolvedValue({ status: 'processing' });
+
+      await service.syncOfframpFromBlindPay('of1', 'u1');
+
+      expect(mockPrisma.offrampTransaction.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a sincronização grava a recusa do banco como motivo', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+        blindpayPayoutId: 'po_1',
+      });
+      mockBlindPayService.getPayout.mockResolvedValue({
+        status: 'failed',
+        tracking_payment: { step: 'on_hold', provider_status: 'failed' },
+      });
+
+      await service.syncOfframpFromBlindPay('of1', 'u1');
+
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: RampStatus.FAILED,
+            failureCode: 'BANK_TRANSFER_FAILED',
+          }),
         }),
       );
     });
