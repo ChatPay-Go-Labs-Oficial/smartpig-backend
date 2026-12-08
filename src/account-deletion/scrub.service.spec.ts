@@ -72,6 +72,9 @@ function createService(
       updateMany: record('etherfuseBankAccount', 'updateMany'),
     },
     etherfuseOrder: { updateMany: record('etherfuseOrder', 'updateMany') },
+    etherfuseAccount: {
+      updateMany: record('etherfuseAccount', 'updateMany'),
+    },
     gift: {
       findMany: jest.fn().mockResolvedValue(gifts),
       update: record('gift', 'update'),
@@ -354,6 +357,37 @@ describe('ScrubService', () => {
 
       expect(tx.etherfuseBankAccount.updateMany).not.toHaveBeenCalled();
       expect(tx.etherfuseOrder.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cadastro da Etherfuse no México: apaga os dados, mantém o cliente e a situação', async () => {
+      const { service, tx, calls } = createService();
+
+      await service.scrub(USER);
+
+      expect(tx.etherfuseAccount.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: USER } }),
+      );
+      const account = dataOf(calls, 'etherfuseAccount');
+      for (const column of [
+        'taxId',
+        'occupationCode',
+        'occupationLabel',
+        'addressProofUrl',
+        'addressProofType',
+        'documentType',
+        'documentFrontUrl',
+        'documentBackUrl',
+        'rejectionReason',
+        'bankClabe',
+        'walletAddress',
+        'launchTicketHash',
+        'launchTicketExpiresAt',
+      ]) {
+        expect(account[column]).toBeNull();
+      }
+      expect(account.requirements).toBe(Prisma.DbNull);
+      expect(account).not.toHaveProperty('organizationId');
+      expect(account).not.toHaveProperty('status');
     });
   });
 

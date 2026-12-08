@@ -25,8 +25,13 @@ export type KycRejection =
 
 export type KycFinalReason = 'duplicate' | 'blocked';
 
-/** O que é reenviado. */
-export type KycFixItem = 'document' | 'selfie' | 'taxId' | 'addressProof';
+/** O que é reenviado. A profissão só na Etherfuse (peça 1d). */
+export type KycFixItem =
+  | 'document'
+  | 'selfie'
+  | 'taxId'
+  | 'addressProof'
+  | 'occupation';
 
 /**
  * Lados do documento a fotografar de novo. O aviso quase nunca diz qual lado
@@ -54,7 +59,9 @@ export type KycFixReason =
   | 'selfieLive'
   // Número fiscal e comprovante de endereço.
   | 'taxId'
-  | 'addressProof';
+  | 'addressProof'
+  // O provedor pede de novo sem dizer o motivo (Etherfuse, peça 1d).
+  | 'resend';
 
 export interface KycFix {
   item: KycFixItem;

@@ -13,7 +13,9 @@ import {
   RampDirection,
   RampEventSource,
   RampStatus,
+  type BlindPayBankAccount,
   type BlindPayReceiver,
+  type EtherfuseAccount,
   type OfframpTransaction,
   type OnrampTransaction,
   type RampQuote,
@@ -25,9 +27,21 @@ import type { BlindPayPayerRules } from '../blindpay/dto/blindpay.dto';
 import { RampService } from './ramp.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import {
+  EtherfuseRampProvider,
+  depositState,
+} from './providers/etherfuse-ramp.provider';
+import {
+  EtherfuseKycService,
+  type ReadyEtherfuseAccount,
+} from './etherfuse-kyc.service';
+import type { EtherfuseOrder } from '../etherfuse-api/etherfuse-api.types';
 import { RampTransitionsService } from './ramp-transitions.service';
 import { receiverWhere } from './kyc-receiver';
-import type { RampProviderAdapter } from './providers/ramp-provider';
+import type {
+  ProviderDepositState,
+  RampProviderAdapter,
+} from './providers/ramp-provider';
 import {
   buildPayerRules,
   findRailForRowCurrency,
@@ -43,6 +57,7 @@ import type { RampRail } from './ramp-rails';
 import {
   isFailedRampStatus,
   isFinalRampStatus,
+  mapEtherfuseOrderStatus,
   toNeutralStatus,
   type NeutralRampStatus,
 } from './ramp-status';
@@ -118,6 +133,8 @@ export class RampOrdersService {
     private readonly ramp: RampService,
     private readonly blindpay: BlindPayService,
     private readonly blindpayProvider: BlindPayRampProvider,
+    private readonly etherfuseProvider: EtherfuseRampProvider,
+    private readonly etherfuseKyc: EtherfuseKycService,
     private readonly transitions: RampTransitionsService,
   ) {}
 
@@ -139,13 +156,16 @@ export class RampOrdersService {
     const wallet = this.latestWallet(receiver);
     const amount = this.depositAmount(rail, dto);
     const payerRules = await this.payerRules(rail, receiver, userId, dto);
+    const etherfuse = await this.readyEtherfuse(provider, userId);
 
     const quote = await this.call(provider, () =>
       provider.quoteDeposit({
         rail,
-        walletRef: wallet.blindpayWalletId,
+        walletRef: etherfuse?.walletAccountId ?? wallet.blindpayWalletId,
         amount,
         payerRules,
+        bankAccountRef: etherfuse?.bankAccountId,
+        customerRef: etherfuse?.organizationId,
       }),
     );
     this.assertLimits(route, quote.usdCents);
@@ -200,10 +220,16 @@ export class RampOrdersService {
       });
     }
 
+    const etherfuse = await this.readyEtherfuse(provider, userId);
     const deposit = await this.call(provider, () =>
-      provider.createDeposit({ rail, quoteRef: quote.providerQuoteId }),
+      provider.createDeposit({
+        rail,
+        quoteRef: quote.providerQuoteId,
+        customerRef: etherfuse?.organizationId,
+      }),
     );
-    if (!deposit.instructions) {
+    const instructions = withSourceClabe(deposit.instructions, etherfuse);
+    if (!instructions) {
       this.logger.warn(
         `Depósito ${deposit.depositRef} sem instrução de pagamento na criação`,
       );
@@ -222,13 +248,15 @@ export class RampOrdersService {
               userId,
               receiverId: receiver.id,
               blockchainWalletId: walletId,
-              blindpayPayinId: deposit.depositRef,
-              blindpayQuoteId: quote.providerQuoteId,
+              // O pedido da Etherfuse nasce com o id da cotação.
+              blindpayPayinId: etherfuse ? null : deposit.depositRef,
+              etherfuseOrderId: etherfuse ? deposit.depositRef : null,
+              blindpayQuoteId: etherfuse ? null : quote.providerQuoteId,
               fiatCurrency: quote.fiatCurrency,
               amountBrl: quote.fiatAmount,
               amountUsdc: quote.usdAmount,
               pixCode: deposit.pixCode,
-              paymentInstructions: deposit.instructions ?? Prisma.DbNull,
+              paymentInstructions: instructions ?? Prisma.DbNull,
               // O depósito acabou de nascer: ninguém pagou ainda.
               status: isFinalRampStatus(deposit.status)
                 ? deposit.status
@@ -249,7 +277,13 @@ export class RampOrdersService {
       where: { id, userId },
     });
     if (!txn) throw this.orderNotFound();
-    if (!isFinalRampStatus(txn.status) && txn.blindpayPayinId) {
+    if (!isFinalRampStatus(txn.status) && txn.etherfuseOrderId) {
+      try {
+        txn = await this.syncDeposit(txn, RampEventSource.SYNC);
+      } catch (err) {
+        this.logger.warn(`Depósito ${id}: falha ao conferir no provedor`, err);
+      }
+    } else if (!isFinalRampStatus(txn.status) && txn.blindpayPayinId) {
       try {
         txn = (await this.ramp.syncOnrampFromBlindPay(id, userId)) ?? txn;
       } catch (err) {
@@ -280,11 +314,16 @@ export class RampOrdersService {
     if (usdCents === 0) throw zeroAmount('amountUsd');
     // No saque, o valor em dólar já é conhecido: confere antes do provedor.
     this.assertLimits(route, usdCents);
+    const etherfuse = await this.readyEtherfuse(provider, userId);
+    if (etherfuse) assertSameClabe(bankAccount, etherfuse);
 
     const quote = await this.call(provider, () =>
       provider.quoteWithdrawal({
-        bankAccountRef: bankAccount.blindpayBankAccountId,
+        bankAccountRef:
+          etherfuse?.bankAccountId ?? bankAccount.blindpayBankAccountId,
         usdCents,
+        walletRef: etherfuse?.walletAccountId,
+        customerRef: etherfuse?.organizationId,
       }),
     );
 
@@ -342,12 +381,17 @@ export class RampOrdersService {
       RampDirection.WITHDRAW,
       provider.id,
     );
-    const senderAddress = this.latestWallet(receiver).address;
+    const etherfuse = await this.readyEtherfuse(provider, userId);
+    if (etherfuse) assertSameClabe(bankAccount, etherfuse);
+    // Na Etherfuse, a carteira registrada no cadastro dela.
+    const senderAddress =
+      etherfuse?.walletAddress ?? this.latestWallet(receiver).address;
 
     const signing = await this.call(provider, () =>
       provider.prepareWithdrawal({
         quoteRef: quote.providerQuoteId,
         senderAddress,
+        customerRef: etherfuse?.organizationId,
       }),
     );
 
@@ -391,6 +435,11 @@ export class RampOrdersService {
     const txn = await this.ownWithdrawal(userId, id);
     this.assertNotExpiredWithdrawal(txn);
     const provider = this.providerFor(txn.provider);
+    if (provider.id === this.etherfuseProvider.id) {
+      return this.toWithdrawalResponse(
+        await this.sendEtherfuseWithdrawal(txn, provider, signedXdr),
+      );
+    }
     const updated = await this.call(provider, () =>
       this.ramp.submitOfframp(id, userId, {
         userId,
@@ -408,6 +457,13 @@ export class RampOrdersService {
     const txn = await this.ownWithdrawal(userId, id);
     this.assertNotExpiredWithdrawal(txn);
     const provider = this.providerFor(txn.provider);
+    if (provider.id === this.etherfuseProvider.id) {
+      return this.toWithdrawalResponse(
+        await this.call(provider, () =>
+          this.refreshEtherfuseWithdrawal(txn, provider),
+        ),
+      );
+    }
     await this.call(provider, () =>
       this.ramp.refreshOfframpDelegation(id, userId),
     );
@@ -421,7 +477,13 @@ export class RampOrdersService {
   async getWithdrawal(userId: string, id: string): Promise<RampOrderResponse> {
     let txn = await this.ownWithdrawal(userId, id);
     let estimatedArrival: string | null = null;
-    if (!isFinalRampStatus(txn.status) && txn.blindpayPayoutId) {
+    if (!isFinalRampStatus(txn.status) && txn.etherfuseOrderId) {
+      try {
+        txn = await this.syncWithdrawal(txn, RampEventSource.SYNC);
+      } catch (err) {
+        this.logger.warn(`Saque ${id}: falha ao conferir no provedor`, err);
+      }
+    } else if (!isFinalRampStatus(txn.status) && txn.blindpayPayoutId) {
       const provider = this.providerFor(txn.provider);
       try {
         const state = await provider.getWithdrawal({
@@ -444,14 +506,83 @@ export class RampOrdersService {
    * Confere com o provedor o depósito que não terminou e aplica pela mesma
    * regra dos avisos. Completa a instrução de pagamento que chegou atrasada.
    */
-  async reconcileDeposit(txn: OnrampTransaction): Promise<OnrampTransaction> {
+  reconcileDeposit(txn: OnrampTransaction): Promise<OnrampTransaction> {
+    return this.syncDeposit(txn, RampEventSource.RECONCILIATION);
+  }
+
+  /** Confere com o provedor o saque que já saiu da carteira. */
+  reconcileWithdrawal(txn: OfframpTransaction): Promise<OfframpTransaction> {
+    return this.syncWithdrawal(txn, RampEventSource.RECONCILIATION);
+  }
+
+  /**
+   * Aviso de pedido da Etherfuse. O saque só é achado depois do envio (o
+   * pedido nasce antes, na criação); antes disso, o aviso não muda nada.
+   */
+  async applyEtherfuseOrder(
+    order: EtherfuseOrder,
+    webhookEventId?: string,
+  ): Promise<void> {
+    const deposit = await this.prisma.onrampTransaction.findUnique({
+      where: { etherfuseOrderId: order.id },
+    });
+    if (deposit) {
+      const account = await this.etherfuseKyc.findAccount(deposit.userId);
+      await this.applyDepositState(
+        deposit,
+        depositState(order),
+        RampEventSource.WEBHOOK,
+        account,
+        webhookEventId,
+      );
+      return;
+    }
+    const withdrawal = await this.prisma.offrampTransaction.findUnique({
+      where: { etherfuseOrderId: order.id },
+    });
+    if (withdrawal) {
+      const mapped = mapEtherfuseOrderStatus(order.status, 'withdrawal');
+      await this.transitions.withdrawal(withdrawal, {
+        status: mapped.status,
+        source: RampEventSource.WEBHOOK,
+        failureCode: mapped.failureCode,
+        webhookEventId,
+      });
+      return;
+    }
+    // Saque ainda sem assinatura, ou depósito que ainda não foi gravado (o
+    // aviso "created" pode chegar antes da resposta da criação).
+    this.logger.log(
+      `Aviso do pedido ${order.id} (${order.status}) sem transação no banco: ignorado`,
+    );
+  }
+
+  /** Consulta o depósito no provedor e aplica pela regra dos avisos. */
+  private async syncDeposit(
+    txn: OnrampTransaction,
+    source: RampEventSource,
+  ): Promise<OnrampTransaction> {
     const rail = findRailForRowCurrency(txn);
-    if (!txn.blindpayPayinId || !rail) return txn;
+    const ref = txn.blindpayPayinId ?? txn.etherfuseOrderId;
+    if (!ref || !rail) return txn;
     const provider = this.providerFor(txn.provider);
+    const account = await this.etherfuseCustomer(provider, txn.userId);
     const state = await provider.getDeposit({
       rail,
-      depositRef: txn.blindpayPayinId,
+      depositRef: ref,
+      customerRef: account?.organizationId,
     });
+    return this.applyDepositState(txn, state, source, account);
+  }
+
+  /** Completa a instrução de pagamento que chegou atrasada e muda o estado. */
+  private async applyDepositState(
+    txn: OnrampTransaction,
+    state: ProviderDepositState,
+    source: RampEventSource,
+    account: EtherfuseAccount | null,
+    webhookEventId?: string,
+  ): Promise<OnrampTransaction> {
     if (
       txn.paymentInstructions == null &&
       state.instructions &&
@@ -459,30 +590,112 @@ export class RampOrdersService {
     ) {
       await this.prisma.onrampTransaction.update({
         where: { id: txn.id },
-        data: { paymentInstructions: state.instructions },
+        data: {
+          paymentInstructions:
+            withSourceClabe(state.instructions, account) ?? Prisma.DbNull,
+        },
       });
     }
     return this.transitions.deposit(txn, {
       status: state.status,
-      source: RampEventSource.RECONCILIATION,
+      source,
+      failureCode: state.failureCode,
+      webhookEventId,
+    });
+  }
+
+  private async syncWithdrawal(
+    txn: OfframpTransaction,
+    source: RampEventSource,
+  ): Promise<OfframpTransaction> {
+    const ref = txn.blindpayPayoutId ?? txn.etherfuseOrderId;
+    if (!ref) return txn;
+    const provider = this.providerFor(txn.provider);
+    const account = await this.etherfuseCustomer(provider, txn.userId);
+    const state = await provider.getWithdrawal({
+      withdrawalRef: ref,
+      customerRef: account?.organizationId,
+    });
+    return this.transitions.withdrawal(txn, {
+      status: state.status,
+      source,
       failureCode: state.failureCode,
     });
   }
 
-  /** Confere com o provedor o saque que já saiu da carteira. */
-  async reconcileWithdrawal(
+  // ─── Saque pela Etherfuse ─────────────────────────────────────────────────
+
+  /**
+   * Envia o pagamento assinado (a tesouraria paga a taxa) e grava o pedido.
+   * O segundo toque, com o envio já feito, devolve o estado atual.
+   */
+  private async sendEtherfuseWithdrawal(
     txn: OfframpTransaction,
+    provider: RampProviderAdapter,
+    signedXdr: string,
   ): Promise<OfframpTransaction> {
-    if (!txn.blindpayPayoutId) return txn;
-    const provider = this.providerFor(txn.provider);
-    const state = await provider.getWithdrawal({
-      withdrawalRef: txn.blindpayPayoutId,
+    if (txn.status !== RampStatus.DELEGATION_NEEDED) return txn;
+    if (!txn.blindpayQuoteId || !txn.unsignedDelegationXdr) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'RAMP_WITHDRAWAL_EXPIRED',
+        message: 'Este saque expirou. Faça um novo.',
+      });
+    }
+    const quoteRef = txn.blindpayQuoteId;
+    const expectedXdr = txn.unsignedDelegationXdr;
+    const sent = await this.call(provider, () =>
+      provider.submitWithdrawal({
+        quoteRef,
+        senderAddress: txn.senderWalletAddress,
+        signedXdr,
+        expectedXdr,
+      }),
+    );
+    const extra = {
+      etherfuseOrderId: sent.withdrawalRef,
+      signedDelegationHash: sent.txHash ?? null,
+    };
+    const moved = await this.transitions.withdrawal(
+      txn,
+      { status: RampStatus.PROCESSING, source: RampEventSource.APP },
+      extra,
+    );
+    if (moved.etherfuseOrderId) return moved;
+    // O dinheiro saiu da carteira: o pedido fica gravado para a conciliação.
+    return this.prisma.offrampTransaction.update({
+      where: { id: txn.id },
+      data: extra,
     });
-    return this.transitions.withdrawal(txn, {
-      status: state.status,
-      source: RampEventSource.RECONCILIATION,
-      failureCode: state.failureCode,
+  }
+
+  /** Nova cotação, novo pedido e novo envio a assinar. */
+  private async refreshEtherfuseWithdrawal(
+    txn: OfframpTransaction,
+    provider: RampProviderAdapter,
+  ): Promise<OfframpTransaction> {
+    if (txn.status !== RampStatus.DELEGATION_NEEDED) return txn;
+    const account = await this.etherfuseKyc.readyAccount(txn.userId);
+    const quote = await provider.quoteWithdrawal({
+      bankAccountRef: account.bankAccountId,
+      usdCents: txn.amountUsdc.div(10_000).toNumber(),
+      walletRef: account.walletAccountId,
+      customerRef: account.organizationId,
     });
+    const signing = await provider.prepareWithdrawal({
+      quoteRef: quote.quoteRef,
+      senderAddress: txn.senderWalletAddress,
+      customerRef: account.organizationId,
+    });
+    await this.prisma.offrampTransaction.updateMany({
+      where: { id: txn.id, status: RampStatus.DELEGATION_NEEDED },
+      data: {
+        blindpayQuoteId: quote.quoteRef,
+        unsignedDelegationXdr: signing.delegationXdr,
+        amountBrl: quote.fiatMinor,
+      },
+    });
+    return this.ownWithdrawal(txn.userId, txn.id);
   }
 
   /**
@@ -500,11 +713,33 @@ export class RampOrdersService {
 
   private providerFor(id?: string | null): RampProviderAdapter {
     if (!id || id === this.blindpayProvider.id) return this.blindpayProvider;
+    if (id === this.etherfuseProvider.id) return this.etherfuseProvider;
     throw new BadRequestException({
       statusCode: 400,
       code: 'RAMP_ROUTE_UNAVAILABLE',
       message: 'Provedor indisponível.',
     });
+  }
+
+  /** Na Etherfuse, o cadastro dela pronto (carteira e CLABE registradas). */
+  private readyEtherfuse(
+    provider: RampProviderAdapter,
+    userId: string,
+  ): Promise<ReadyEtherfuseAccount | null> {
+    return provider.id === this.etherfuseProvider.id
+      ? this.etherfuseKyc.readyAccount(userId)
+      : Promise.resolve(null);
+  }
+
+  /** O cliente na Etherfuse, para consultar o pedido. */
+  private async etherfuseCustomer(
+    provider: RampProviderAdapter,
+    userId: string,
+  ): Promise<EtherfuseAccount | null> {
+    if (provider.id !== this.etherfuseProvider.id) return null;
+    const account = await this.etherfuseKyc.findAccount(userId);
+    if (!account) throw new Error('Cadastro Etherfuse ausente');
+    return account;
   }
 
   /** O cadastro aprovado da conta no país do pedido (peça 1c: um por país). */
@@ -888,6 +1123,35 @@ function railForCurrency(currency: string): RampRail | null {
     if (rail.currency === currency) return rail;
   }
   return null;
+}
+
+/**
+ * A Etherfuse confere de onde sai o SPEI: a CLABE registrada. O app mostra
+ * o final dela, para a pessoa pagar da conta certa.
+ */
+function withSourceClabe(
+  instructions: PaymentInstructions | null,
+  account: Pick<EtherfuseAccount, 'bankClabe'> | null,
+): PaymentInstructions | null {
+  if (!instructions || instructions.method !== 'spei' || !account?.bankClabe) {
+    return instructions;
+  }
+  return { ...instructions, sourceClabeEnding: account.bankClabe.slice(-4) };
+}
+
+/** O saque pela Etherfuse vai para a CLABE registrada no cadastro dela. */
+function assertSameClabe(
+  bankAccount: BlindPayBankAccount,
+  account: ReadyEtherfuseAccount,
+): void {
+  const details = (bankAccount.details ?? {}) as Record<string, unknown>;
+  if (details.spei_clabe !== account.bankClabe) {
+    throw new ConflictException({
+      statusCode: 409,
+      code: 'RAMP_BANK_ACCOUNT_MISSING',
+      message: 'A conta para o saque não foi encontrada.',
+    });
+  }
 }
 
 /** Motivo da falha ou do estorno, gravado na mudança de estado. */

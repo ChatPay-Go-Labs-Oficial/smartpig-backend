@@ -3,6 +3,7 @@ import {
   canTransitionRamp,
   depositFailureCode,
   isFinalRampStatus,
+  mapEtherfuseOrderStatus,
   mapPayinStatus,
   mapPayoutStatus,
   toLegacyRampStatus,
@@ -74,6 +75,27 @@ describe('ramp-status', () => {
     [RampStatus.EXPIRED, 'expired'],
   ])('toNeutralStatus %s → %s', (status, expected) => {
     expect(toNeutralStatus(status)).toBe(expected);
+  });
+
+  describe('mapEtherfuseOrderStatus', () => {
+    it.each([
+      ['created', 'deposit', RampStatus.AWAITING_PAYMENT, null],
+      ['created', 'withdrawal', RampStatus.PROCESSING, null],
+      ['funded', 'deposit', RampStatus.PROCESSING, null],
+      ['sourcingLiquidity', 'deposit', RampStatus.PROCESSING, null],
+      ['claimable', 'withdrawal', RampStatus.PROCESSING, null],
+      ['completed', 'deposit', RampStatus.COMPLETED, null],
+      ['failed', 'withdrawal', RampStatus.FAILED, 'PROVIDER_FAILED'],
+      ['canceled', 'deposit', RampStatus.FAILED, 'PAYMENT_NOT_RECEIVED'],
+      ['canceled', 'withdrawal', RampStatus.FAILED, 'PROVIDER_FAILED'],
+      ['refunded', 'deposit', RampStatus.REFUNDED, 'PROVIDER_FAILED'],
+      ['estadoNovo', 'deposit', RampStatus.PROCESSING, null],
+    ] as const)('%s (%s) → %s', (status, direction, expected, failureCode) => {
+      expect(mapEtherfuseOrderStatus(status, direction)).toEqual({
+        status: expected,
+        failureCode,
+      });
+    });
   });
 
   describe('canTransitionRamp', () => {

@@ -23,8 +23,8 @@ import {
 } from './ramp-rails';
 import { UpdateRampRouteConfigDto } from './dto/ramp-capabilities.dto';
 
-/** Provedores que atendem rotas de rampa. A Etherfuse entra quando for refeita. */
-export const RAMP_PROVIDERS = ['blindpay'] as const;
+/** Provedores que atendem rotas de rampa. A Etherfuse, só no México (peça 1d). */
+export const RAMP_PROVIDERS = ['blindpay', 'etherfuse'] as const;
 export type RampProvider = (typeof RAMP_PROVIDERS)[number];
 
 export interface RampRouteCapability {
@@ -38,6 +38,8 @@ export interface RampRouteCapability {
   maxUsd: string;
   /** Cadastro que a rota exige. */
   kyc: { provider: RampProvider; level: 'standard' | 'enhanced' };
+  /** Prazo típico até o dinheiro chegar, em minutos; `null`: não informado. */
+  estimatedArrivalMinutes: number | null;
 }
 
 export interface RampCountryCapabilities {
@@ -113,6 +115,7 @@ export class RampCapabilitiesService {
               provider: c.provider as RampProvider,
               level: kycLevel(rail),
             },
+            estimatedArrivalMinutes: c.estimatedArrivalMinutes ?? null,
           }));
 
       return {
@@ -229,6 +232,9 @@ export class RampCapabilitiesService {
       data: {
         ...(dto.availability ? { availability: dto.availability } : {}),
         ...(allowedUserIds ? { allowedUserIds } : {}),
+        ...(dto.estimatedArrivalMinutes !== undefined
+          ? { estimatedArrivalMinutes: dto.estimatedArrivalMinutes }
+          : {}),
         minUsd,
         maxUsd,
       },

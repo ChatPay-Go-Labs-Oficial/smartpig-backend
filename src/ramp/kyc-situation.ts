@@ -8,7 +8,8 @@ import type { KycFinalReason, KycFix } from './kyc-rejection';
  *
  * - `not_started`: sem cadastro no país.
  * - `incomplete`: cadastro criado sem a conta dos saques ou sem a carteira (o
- *   envio parou no meio); `missing` diz o que falta.
+ *   envio parou no meio); `missing` diz o que falta. Na Etherfuse (peça 1d),
+ *   o que a pessoa ainda precisa dar: RFC, profissão, comprovante, selfie.
  * - `in_review`: em análise. Também o pedido de informação já respondido
  *   (`answeredAt`), antes de o provedor mudar a situação.
  * - `approved`: aprovado.
@@ -27,8 +28,18 @@ export type KycSituationStatus =
   | 'rejected'
   | 'info_requested';
 
-/** O que falta num envio que parou no meio. */
-export type KycMissingItem = 'payout_account' | 'wallet';
+/**
+ * O que falta num envio que parou no meio. Os quatro últimos são do cadastro
+ * da Etherfuse (peça 1d); `selfie` é a tela da Etherfuse, que também mostra
+ * os termos dela.
+ */
+export type KycMissingItem =
+  | 'payout_account'
+  | 'wallet'
+  | 'tax_id'
+  | 'occupation'
+  | 'address_proof'
+  | 'selfie';
 
 /**
  * O que fazer com uma recusa:

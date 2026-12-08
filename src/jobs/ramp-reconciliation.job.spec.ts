@@ -57,6 +57,8 @@ describe('RampReconciliationJob', () => {
     expect(unsignedQuery(prisma).where).toEqual({
       status: { in: [RampStatus.PENDING, RampStatus.DELEGATION_NEEDED] },
       blindpayPayoutId: null,
+      // Na Etherfuse, o pedido só é gravado depois do envio.
+      etherfuseOrderId: null,
       updatedAt: { lt: ago(24 * HOUR) },
     });
     expect(orders.expireWithdrawal).toHaveBeenCalledWith(unsigned);
@@ -93,15 +95,19 @@ describe('RampReconciliationJob', () => {
     await job.reconcile();
 
     const deposits = dueQuery(prisma.onrampTransaction.findMany);
-    expect(deposits.where).toMatchObject({
-      blindpayPayinId: { not: null },
-      updatedAt: { lt: ago(10 * 60_000) },
+    const [due, withProviderId] = deposits.where.AND;
+    expect(withProviderId).toEqual({
+      OR: [
+        { blindpayPayinId: { not: null } },
+        { etherfuseOrderId: { not: null } },
+      ],
     });
+    expect(due).toMatchObject({ updatedAt: { lt: ago(10 * 60_000) } });
     expect(deposits.orderBy).toEqual({
       reconciledAt: { sort: 'asc', nulls: 'first' },
     });
     expect(deposits.take).toBe(50);
-    const [recent, old, failed] = deposits.where.OR;
+    const [recent, old, failed] = due.OR;
     expect(recent).toEqual({
       status: { in: expect.arrayContaining([RampStatus.ON_HOLD]) },
       createdAt: { gte: ago(24 * HOUR) },
@@ -119,8 +125,11 @@ describe('RampReconciliationJob', () => {
     expect(recent.status.in).not.toContain(RampStatus.EXPIRED);
 
     const withdrawals = dueQuery(prisma.offrampTransaction.findMany, 1);
-    expect(withdrawals.where).toMatchObject({
-      blindpayPayoutId: { not: null },
+    expect(withdrawals.where.AND[1]).toEqual({
+      OR: [
+        { blindpayPayoutId: { not: null } },
+        { etherfuseOrderId: { not: null } },
+      ],
     });
   });
 

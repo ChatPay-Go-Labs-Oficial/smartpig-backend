@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -56,4 +57,17 @@ export class UpdateRampRouteConfigDto {
   @Min(0)
   @Max(1_000_000)
   maxUsd?: number;
+
+  @ApiProperty({
+    description:
+      'Prazo típico até o dinheiro chegar, em minutos. null apaga (não informado).',
+    example: 30,
+    required: false,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(43_200)
+  estimatedArrivalMinutes?: number | null;
 }

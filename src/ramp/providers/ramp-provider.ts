@@ -44,7 +44,8 @@ export interface ProviderWithdrawalState {
 /**
  * O que um provedor de rampa faz. A BlindPay é a primeira; a Etherfuse entra
  * no México pela mesma porta. As referências (`walletRef`, `bankAccountRef`)
- * são os ids do provedor guardados no cadastro da pessoa.
+ * são os ids do provedor guardados no cadastro da pessoa. `customerRef` é o
+ * cliente no provedor, para quem pede (a Etherfuse: tudo fica sob o cliente).
  */
 export interface RampProviderAdapter {
   readonly id: RampProvider;
@@ -54,9 +55,16 @@ export interface RampProviderAdapter {
     walletRef: string;
     amount: ResolvedFiatAmount;
     payerRules?: BlindPayPayerRules;
+    /** Etherfuse: a CLABE de onde o dinheiro sai. */
+    bankAccountRef?: string;
+    customerRef?: string;
   }): Promise<ProviderQuote>;
 
-  createDeposit(params: { rail: RampRail; quoteRef: string }): Promise<
+  createDeposit(params: {
+    rail: RampRail;
+    quoteRef: string;
+    customerRef?: string;
+  }): Promise<
     ProviderDepositState & {
       depositRef: string;
       /** Código Pix, que a tabela de hoje guarda à parte. */
@@ -67,27 +75,36 @@ export interface RampProviderAdapter {
   getDeposit(params: {
     rail: RampRail;
     depositRef: string;
+    customerRef?: string;
   }): Promise<ProviderDepositState>;
 
   quoteWithdrawal(params: {
     bankAccountRef: string;
     usdCents: number;
+    /** Etherfuse: a carteira de onde o dinheiro sai. */
+    walletRef?: string;
+    customerRef?: string;
   }): Promise<ProviderQuote>;
 
   /** O que a pessoa assina para o saque sair da carteira dela. */
   prepareWithdrawal(params: {
     quoteRef: string;
     senderAddress: string;
+    customerRef?: string;
   }): Promise<{ delegationXdr: string; trustlineXdr: string | null }>;
 
   submitWithdrawal(params: {
     quoteRef: string;
     senderAddress: string;
     signedXdr: string;
-  }): Promise<{ withdrawalRef: string }>;
+    /** A transação que o backend montou, para conferir a assinada. */
+    expectedXdr?: string;
+    customerRef?: string;
+  }): Promise<{ withdrawalRef: string; txHash?: string }>;
 
   getWithdrawal(params: {
     withdrawalRef: string;
+    customerRef?: string;
   }): Promise<ProviderWithdrawalState>;
 
   /** Erro do provedor no formato neutro (código que o app traduz). */

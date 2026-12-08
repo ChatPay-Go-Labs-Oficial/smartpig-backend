@@ -41,7 +41,25 @@ export const envSchema = Joi.object({
   // Etherfuse
   ETHERFUSE_API_KEY: Joi.string().optional(),
   ETHERFUSE_BASE_URL: Joi.string().uri().optional(),
-  ETHERFUSE_WEBHOOK_SECRET: Joi.string().optional(),
+  // Avisos: uma inscrição por tipo, cada uma com o seu segredo (peça 1d).
+  ETHERFUSE_WEBHOOK_SECRET_ORDER: Joi.string().allow('').optional(),
+  ETHERFUSE_WEBHOOK_SECRET_KYC: Joi.string().allow('').optional(),
+  ETHERFUSE_WEBHOOK_SECRET_PAYMENT_ACCOUNT: Joi.string().allow('').optional(),
+  // Tela da selfie: chave RSA do PigFi (PEM, com \n), id da chave e emissor
+  // registrados no painel da Etherfuse; endereço do app dela (padrão pela base).
+  ETHERFUSE_LAUNCH_PRIVATE_KEY: Joi.string().allow('').optional(),
+  ETHERFUSE_LAUNCH_KEY_ID: Joi.string().allow('').optional(),
+  ETHERFUSE_LAUNCH_ISSUER: Joi.string().allow('').optional(),
+  ETHERFUSE_APP_URL: Joi.string().uri().allow('').optional(),
+  // Taxa do PigFi em pontos-base; sem ela, vale a da conta na Etherfuse.
+  ETHERFUSE_PARTNER_FEE_BPS: Joi.number()
+    .integer()
+    .min(0)
+    .max(10000)
+    .empty('')
+    .optional(),
+  // Endereço público deste backend (página da selfie e chave pública).
+  PUBLIC_API_URL: Joi.string().uri().allow('').optional(),
 
   // Stellar
   STELLAR_HORIZON_URL: Joi.string().uri().required(),

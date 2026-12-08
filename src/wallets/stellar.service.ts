@@ -16,6 +16,7 @@ import {
   Transaction,
   Operation,
   BASE_FEE,
+  Memo,
 } from '@stellar/stellar-sdk';
 
 // 10 minutes for the user to sign and submit
@@ -373,6 +374,73 @@ export class StellarService {
     );
 
     return tx.toEnvelope().toXDR('base64');
+  }
+
+  /**
+   * Envio de USDC da carteira da pessoa para um endereço, com memo: o saque
+   * pela Etherfuse (peça 1d), que diz para onde mandar. Mesmo padrão do
+   * `buildPathPaymentXdr`: a tesouraria é a origem da transação, com taxa 0, e
+   * assina; a operação sai da carteira da pessoa, que assina no aparelho; o
+   * envio passa pelo `submitFeeBumpTransaction`, que confere a transação.
+   *
+   * O memo vem pronto (do provedor) ou como texto.
+   */
+  async buildUsdcPaymentXdr(params: {
+    userAddress: string;
+    destination: string;
+    amount: string;
+    memo?: Memo | string | null;
+  }): Promise<string> {
+    const { userAddress, destination, amount } = params;
+    const treasuryKeypair = this.loadTreasury();
+    const treasuryPublicKey = treasuryKeypair.publicKey();
+
+    let treasuryAccount: Horizon.AccountResponse;
+    try {
+      treasuryAccount = await this.server.loadAccount(treasuryPublicKey);
+    } catch {
+      throw new BadRequestException(
+        `Treasury account ${treasuryPublicKey} not found on the Stellar network. Ensure it is funded.`,
+      );
+    }
+
+    const memo =
+      params.memo == null
+        ? Memo.none()
+        : typeof params.memo === 'string'
+          ? Memo.text(params.memo)
+          : params.memo;
+
+    const tx = new TransactionBuilder(treasuryAccount, {
+      fee: '0',
+      networkPassphrase: this.networkPassphrase,
+      memo,
+    })
+      .addOperation(
+        Operation.payment({
+          source: userAddress,
+          destination,
+          asset: this.usdcAsset,
+          amount,
+        }),
+      )
+      .setTimeout(TX_TIMEOUT_SECONDS)
+      .build();
+
+    tx.sign(treasuryKeypair);
+    this.logger.log(`USDC payment XDR built for ${userAddress}: ${amount}`);
+    return tx.toEnvelope().toXDR('base64');
+  }
+
+  /** O memo de uma transação pronta (de um provedor), para usar o mesmo. */
+  memoOfXdr(xdr: string): Memo | null {
+    try {
+      const tx = TransactionBuilder.fromXDR(xdr, this.networkPassphrase);
+      const memo = 'memo' in tx ? tx.memo : null;
+      return memo && memo.type !== 'none' ? memo : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

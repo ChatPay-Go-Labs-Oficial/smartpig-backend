@@ -190,6 +190,8 @@ model User {
   offrampTxns        OfframpTransaction[]
   rampQuotes         RampQuote[]
   etherfuseCustomer  EtherfuseCustomer?
+  /// Cadastro da Etherfuse no México, pela API nova (peça 1d).
+  etherfuseAccount   EtherfuseAccount?
   giftsSent          Gift[]                          @relation("giftsSent")
   giftsReceived      Gift[]                          @relation("giftsReceived")
   disclosureAcks     VaultDisclosureAcknowledgment[]
@@ -997,6 +999,8 @@ model OnrampTransaction {
   receiverId          String
   blockchainWalletId  String
   blindpayPayinId     String?    @unique
+  /// Pedido na Etherfuse (peça 1d). O id do pedido é o da cotação.
+  etherfuseOrderId    String?    @unique
   blindpayQuoteId     String?
   /// Moeda fiat do payin (BRL/MXN/ARS/COP).
   fiatCurrency        String     @default("BRL")
@@ -1038,6 +1042,8 @@ model OfframpTransaction {
   receiverId            String
   bankAccountId         String
   blindpayPayoutId      String?    @unique
+  /// Pedido na Etherfuse (peça 1d), gravado quando o envio sai da carteira.
+  etherfuseOrderId      String?    @unique
   blindpayQuoteId       String?
   amountUsdc            Decimal    @db.Decimal(20, 6)
   /// Moeda fiat recebida na conta de destino (BRL/MXN/ARS/COP).
@@ -1077,20 +1083,22 @@ model OfframpTransaction {
 /// rails (src/ramp/ramp-rails.ts); aqui fica o que muda sem deploy nem versão
 /// nova do app: o estado e os limites. Sem linha, a rota não existe.
 model RampRouteConfig {
-  id             String           @id @default(cuid())
+  id                      String           @id @default(cuid())
   /// País do registry de rails (BR/MX/AR/CO).
-  country        String
-  direction      RampDirection
-  /// Provedor que atende a rota (hoje só "blindpay").
-  provider       String
-  availability   RampAvailability @default(DISABLED)
+  country                 String
+  direction               RampDirection
+  /// Provedor que atende a rota ("blindpay" ou "etherfuse").
+  provider                String
+  availability            RampAvailability @default(DISABLED)
   /// Contas (users.id) liberadas quando a rota está RESTRICTED.
-  allowedUserIds String[]         @default([])
+  allowedUserIds          String[]         @default([])
   /// Limites do valor em dólar, por operação.
-  minUsd         Decimal          @db.Decimal(12, 2)
-  maxUsd         Decimal          @db.Decimal(12, 2)
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
+  minUsd                  Decimal          @db.Decimal(12, 2)
+  maxUsd                  Decimal          @db.Decimal(12, 2)
+  /// Prazo típico até o dinheiro chegar, em minutos. Vazio: não informado.
+  estimatedArrivalMinutes Int?
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
 
   @@unique([country, direction, provider])
   @@map("ramp_route_configs")
@@ -1164,6 +1172,56 @@ model RampWebhookEvent {
 
   @@unique([provider, eventId])
   @@map("ramp_webhook_events")
+}
+
+/// Cadastro da Etherfuse no México (peça 1d da Tranche 2), feito sobre o
+/// cadastro do México já aprovado na BlindPay: o backend manda por trás o que a
+/// pessoa já deu e junta o que falta. Um por conta. Código novo, separado das
+/// tabelas do protótipo (etherfuse_customers e as outras), que saem com ele.
+model EtherfuseAccount {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  /// Id do cliente na Etherfuse, gerado aqui e mandado na criação.
+  organizationId        String    @unique
+  /// Situação na Etherfuse: notStarted, inProgress, submitted, approved, denied.
+  status                String    @default("notStarted")
+  /// A Etherfuse pede correção.
+  needsWork             Boolean   @default(false)
+  /// O que a Etherfuse pedia na última consulta, como ela manda.
+  requirements          Json?
+  /// Motivo da recusa, em inglês, como a Etherfuse manda. Não vai para o app.
+  rejectionReason       String?
+  /// RFC, profissão (código da lista da Etherfuse) e comprovante de endereço.
+  taxId                 String?
+  occupationCode        String?
+  occupationLabel       String?
+  addressProofUrl       String?
+  addressProofType      String?
+  /// Documento novo de um reenvio; sem ele, vale o do cadastro da BlindPay.
+  documentType          String?
+  documentFrontUrl      String?
+  documentBackUrl       String?
+  /// Quando cada item foi mandado: { "personalData": "2026-12-08T..." }.
+  sent                  Json?
+  /// A CLABE e a carteira registradas na Etherfuse, e se já servem.
+  bankAccountId         String?
+  bankClabe             String?
+  bankAccountReady      Boolean   @default(false)
+  walletAccountId       String?
+  walletAddress         String?
+  walletAccountReady    Boolean   @default(false)
+  /// Endereço de uso único da tela da selfie: o hash do código e a validade.
+  launchTicketHash      String?   @unique
+  launchTicketExpiresAt DateTime?
+  /// O último envio da pessoa: o primeiro ou o reenvio.
+  submittedAt           DateTime?
+  approvedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("etherfuse_accounts")
 }
 
 // ─────────────────────────────────────────────

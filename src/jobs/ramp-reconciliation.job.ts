@@ -96,6 +96,7 @@ export class RampReconciliationJob {
       where: {
         status: { in: UNSIGNED },
         blindpayPayoutId: null,
+        etherfuseOrderId: null,
         updatedAt: { lt: new Date(Date.now() - UNSIGNED_TTL_MS) },
       },
       orderBy: { updatedAt: 'asc' },
@@ -117,7 +118,17 @@ export class RampReconciliationJob {
 
   private async reconcileDeposits(): Promise<void> {
     const due = await this.prisma.onrampTransaction.findMany({
-      where: { ...dueWhere(), blindpayPayinId: { not: null } },
+      where: {
+        AND: [
+          dueWhere(),
+          {
+            OR: [
+              { blindpayPayinId: { not: null } },
+              { etherfuseOrderId: { not: null } },
+            ],
+          },
+        ],
+      },
       orderBy: { reconciledAt: { sort: 'asc', nulls: 'first' } },
       take: BATCH,
     });
@@ -128,7 +139,17 @@ export class RampReconciliationJob {
 
   private async reconcileWithdrawals(): Promise<void> {
     const due = await this.prisma.offrampTransaction.findMany({
-      where: { ...dueWhere(), blindpayPayoutId: { not: null } },
+      where: {
+        AND: [
+          dueWhere(),
+          {
+            OR: [
+              { blindpayPayoutId: { not: null } },
+              { etherfuseOrderId: { not: null } },
+            ],
+          },
+        ],
+      },
       orderBy: { reconciledAt: { sort: 'asc', nulls: 'first' } },
       take: BATCH,
     });

@@ -1,7 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { BlindPayKycProvider } from './providers/blindpay-kyc.provider';
+import { EtherfuseKycService } from './etherfuse-kyc.service';
 import type { KycFileLink } from './providers/kyc-provider';
 import type { KycFileItem } from './kyc-files';
 import { receiverWhere } from './kyc-receiver';
@@ -32,18 +37,37 @@ type ReceiverWithFacts = Prisma.BlindPayReceiverGetPayload<{
 /**
  * O cadastro em formato neutro (peça 1c): a situação em cada país, igual para
  * qualquer provedor, e o pedido de informação e o link da foto pela interface
- * de provedor. Hoje todo cadastro é da BlindPay; a Etherfuse entra na 1d.
+ * de provedor. O cadastro de cada país é da BlindPay; no México, a Etherfuse
+ * tem o seu, só quando a pessoa precisa (peça 1d), consultado com o provedor.
  */
 @Injectable()
 export class KycSituationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly blindpay: BlindPayKycProvider,
+    private readonly etherfuse: EtherfuseKycService,
   ) {}
 
-  /** A situação num país, consultando o provedor na hora. */
-  async getSituation(userId: string, country: string): Promise<KycSituation> {
+  /**
+   * A situação num país, consultando o provedor na hora. Sem provedor, o
+   * cadastro do país; com `etherfuse`, o da Etherfuse no México.
+   */
+  async getSituation(
+    userId: string,
+    country: string,
+    provider?: string,
+  ): Promise<KycSituation> {
     const rail = getRampRail(country);
+    if (provider && provider !== this.blindpay.id) {
+      if (provider !== 'etherfuse' || rail.country !== 'MX') {
+        throw new BadRequestException({
+          statusCode: 400,
+          code: 'RAMP_ROUTE_UNAVAILABLE',
+          message: 'Provedor indisponível neste país.',
+        });
+      }
+      return this.etherfuse.getSituation(userId);
+    }
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: { userId_country: { userId, country: rail.country } },
       include: FACTS_INCLUDE,

@@ -117,6 +117,16 @@ export interface BlindPayReceiver {
   selfie_file?: string | null;
   proof_of_address_doc_file?: string | null;
   source_of_funds_doc_file?: string | null;
+  /**
+   * Nascimento e endereço, como a pessoa deu. A Etherfuse recebe por trás os
+   * do cadastro do México (peça 1d).
+   */
+  date_of_birth?: string | null;
+  address_line_1?: string | null;
+  address_line_2?: string | null;
+  city?: string | null;
+  state_province_region?: string | null;
+  postal_code?: string | null;
 }
 
 /** Tipos de arquivo da pré-análise (`POST /v1/upload/analyze`). */

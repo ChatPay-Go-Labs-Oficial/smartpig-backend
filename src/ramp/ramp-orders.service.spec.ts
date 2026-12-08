@@ -1,4 +1,8 @@
-import { HttpException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   Prisma,
   RampDirection,
@@ -47,6 +51,20 @@ const PROVIDER_QUOTE = {
   providerFeeUsdCents: 50,
   partnerFeeUsdCents: 52,
   expiresAt: new Date(Date.now() + 5 * 60_000),
+};
+
+/** Cadastro da Etherfuse aprovado, com a carteira e a CLABE registradas. */
+const EF_ACCOUNT = {
+  id: 'efa_1',
+  userId: 'u1',
+  organizationId: 'org_1',
+  status: 'approved',
+  walletAccountId: 'ef_wallet',
+  walletAddress: 'GWALLET',
+  walletAccountReady: true,
+  bankAccountId: 'ef_bank',
+  bankClabe: '646180157000000004',
+  bankAccountReady: true,
 };
 
 function storedQuote(extra: Record<string, unknown> = {}) {
@@ -112,6 +130,7 @@ function createHarness() {
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       create: jest.fn(({ data }) =>
         Promise.resolve({
           id: 'saq_1',
@@ -132,8 +151,8 @@ function createHarness() {
     deposit: jest.fn((txn, change) =>
       Promise.resolve({ ...txn, status: change.status }),
     ),
-    withdrawal: jest.fn((txn, change) =>
-      Promise.resolve({ ...txn, status: change.status }),
+    withdrawal: jest.fn((txn, change, extra = {}) =>
+      Promise.resolve({ ...txn, status: change.status, ...extra }),
     ),
   };
   const capabilities = {
@@ -157,12 +176,29 @@ function createHarness() {
     trustlineXdrIfMissing: jest.fn(),
     translateError: jest.fn((err: unknown) => err),
   };
+  const etherfuse = {
+    id: 'etherfuse',
+    quoteDeposit: jest.fn().mockResolvedValue(PROVIDER_QUOTE),
+    createDeposit: jest.fn(),
+    quoteWithdrawal: jest.fn(),
+    prepareWithdrawal: jest.fn(),
+    submitWithdrawal: jest.fn(),
+    getDeposit: jest.fn(),
+    getWithdrawal: jest.fn(),
+    translateError: jest.fn((err: unknown) => err),
+  };
+  const etherfuseKyc = {
+    readyAccount: jest.fn().mockResolvedValue(EF_ACCOUNT),
+    findAccount: jest.fn().mockResolvedValue(EF_ACCOUNT),
+  };
   const service = new RampOrdersService(
     prisma as any,
     capabilities as any,
     ramp as any,
     blindpay as any,
     provider as any,
+    etherfuse as any,
+    etherfuseKyc as any,
     transitions as any,
   );
   return {
@@ -172,6 +208,8 @@ function createHarness() {
     ramp,
     blindpay,
     provider,
+    etherfuse,
+    etherfuseKyc,
     transitions,
   };
 }
@@ -923,6 +961,418 @@ describe('RampOrdersService', () => {
       });
       expect(provider.getWithdrawal).not.toHaveBeenCalled();
       expect(after.status).toBe(RampStatus.EXPIRED);
+    });
+  });
+
+  describe('Etherfuse no México', () => {
+    const BANK = {
+      id: 'ba1',
+      type: 'spei_bitso',
+      blindpayBankAccountId: 'bp_ba1',
+      details: { spei_clabe: EF_ACCOUNT.bankClabe },
+    };
+    const SPEI = {
+      method: 'spei',
+      clabe: '012180001234567897',
+      reference: 'REF1',
+      amount: '200.00',
+      deadline: '2026-12-08T20:25:00.000Z',
+    };
+
+    function withdrawal(extra: Record<string, unknown> = {}) {
+      return {
+        id: 'saq_1',
+        userId: 'u1',
+        provider: 'etherfuse',
+        status: RampStatus.DELEGATION_NEEDED,
+        blindpayPayoutId: null,
+        etherfuseOrderId: null,
+        blindpayQuoteId: 'ord_1',
+        unsignedDelegationXdr: 'MONTADA',
+        senderWalletAddress: 'GWALLET',
+        fiatCurrency: 'MXN',
+        amountBrl: D(35000),
+        amountUsdc: D(20000000),
+        failureCode: null,
+        createdAt: new Date(),
+        completedAt: null,
+        ...extra,
+      };
+    }
+
+    it('cotação de depósito usa a carteira, a CLABE e o cliente da Etherfuse', async () => {
+      const { service, prisma, etherfuse, provider, etherfuseKyc } =
+        createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      const quote = await service.quoteDeposit('u1', {
+        country: 'MX',
+        provider: 'etherfuse',
+        amount: '200',
+      });
+
+      expect(etherfuseKyc.readyAccount).toHaveBeenCalledWith('u1');
+      expect(etherfuse.quoteDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          walletRef: 'ef_wallet',
+          bankAccountRef: 'ef_bank',
+          customerRef: 'org_1',
+        }),
+      );
+      expect(provider.quoteDeposit).not.toHaveBeenCalled();
+      expect(quote.provider).toBe('etherfuse');
+      expect(prisma.rampQuote.create.mock.calls[0][0].data.provider).toBe(
+        'etherfuse',
+      );
+    });
+
+    it('sem o cadastro da Etherfuse pronto, recusa antes de cotar', async () => {
+      const { service, prisma, etherfuse, etherfuseKyc } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      etherfuseKyc.readyAccount.mockRejectedValue(
+        new ForbiddenException({ code: 'RAMP_KYC_REQUIRED' }),
+      );
+
+      const { status, body } = await bodyOf(
+        service.quoteDeposit('u1', {
+          country: 'MX',
+          provider: 'etherfuse',
+          amount: '200',
+        }),
+      );
+
+      expect(status).toBe(403);
+      expect(body.code).toBe('RAMP_KYC_REQUIRED');
+      expect(etherfuse.quoteDeposit).not.toHaveBeenCalled();
+    });
+
+    it('depósito grava o pedido da Etherfuse e o final da CLABE de origem', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({ provider: 'etherfuse', providerQuoteId: 'ord_1' }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      etherfuse.createDeposit.mockResolvedValue({
+        depositRef: 'ord_1',
+        pixCode: null,
+        status: RampStatus.AWAITING_PAYMENT,
+        instructions: SPEI,
+        failureCode: null,
+      });
+
+      const deposit = await service.createDeposit('u1', 'rq_1');
+
+      expect(etherfuse.createDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({ quoteRef: 'ord_1', customerRef: 'org_1' }),
+      );
+      const data = prisma.onrampTransaction.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        etherfuseOrderId: 'ord_1',
+        blindpayPayinId: null,
+        provider: 'etherfuse',
+      });
+      expect(deposit.paymentInstructions).toEqual({
+        ...SPEI,
+        sourceClabeEnding: '0004',
+      });
+    });
+
+    it('situação do depósito consulta a Etherfuse, não o caminho da BlindPay', async () => {
+      const { service, prisma, etherfuse, ramp, transitions } = createHarness();
+      prisma.onrampTransaction.findFirst.mockResolvedValue({
+        id: 'dep_1',
+        userId: 'u1',
+        provider: 'etherfuse',
+        status: RampStatus.AWAITING_PAYMENT,
+        blindpayPayinId: null,
+        etherfuseOrderId: 'ord_1',
+        fiatCurrency: 'MXN',
+        amountBrl: D(20000),
+        amountUsdc: D(1050),
+        paymentInstructions: SPEI,
+        createdAt: new Date(),
+        completedAt: null,
+      });
+      etherfuse.getDeposit.mockResolvedValue({
+        status: RampStatus.PROCESSING,
+        instructions: SPEI,
+        failureCode: null,
+      });
+
+      const deposit = await service.getDeposit('u1', 'dep_1');
+
+      expect(etherfuse.getDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({ depositRef: 'ord_1', customerRef: 'org_1' }),
+      );
+      expect(transitions.deposit).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'dep_1' }),
+        expect.objectContaining({
+          status: RampStatus.PROCESSING,
+          source: RampEventSource.SYNC,
+        }),
+      );
+      expect(ramp.syncOnrampFromBlindPay).not.toHaveBeenCalled();
+      expect(deposit.status).toBe('processing');
+    });
+
+    it('saque para outra CLABE que não a registrada é recusado', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue({
+        ...BANK,
+        details: { spei_clabe: '002180700000000001' },
+      });
+
+      const { status, body } = await bodyOf(
+        service.quoteWithdrawal('u1', {
+          country: 'MX',
+          provider: 'etherfuse',
+          amountUsd: '20',
+        }),
+      );
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('RAMP_BANK_ACCOUNT_MISSING');
+      expect(etherfuse.quoteWithdrawal).not.toHaveBeenCalled();
+    });
+
+    it('cotação de saque sai da carteira para a CLABE da Etherfuse', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue(BANK);
+      etherfuse.quoteWithdrawal.mockResolvedValue({
+        ...PROVIDER_QUOTE,
+        usdCents: 2000,
+        fiatMinor: 35000,
+      });
+
+      await service.quoteWithdrawal('u1', {
+        country: 'MX',
+        provider: 'etherfuse',
+        amountUsd: '20',
+      });
+
+      expect(etherfuse.quoteWithdrawal).toHaveBeenCalledWith({
+        bankAccountRef: 'ef_bank',
+        usdCents: 2000,
+        walletRef: 'ef_wallet',
+        customerRef: 'org_1',
+      });
+    });
+
+    it('criação do saque monta o envio a partir da carteira registrada', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({
+          direction: RampDirection.WITHDRAW,
+          provider: 'etherfuse',
+          providerQuoteId: 'ord_1',
+          bankAccountId: 'ba1',
+          blockchainWalletId: null,
+          usdAmount: D(2000),
+          fiatAmount: D(35000),
+        }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue(BANK);
+      etherfuse.prepareWithdrawal.mockResolvedValue({
+        delegationXdr: 'MONTADA',
+        trustlineXdr: null,
+      });
+
+      const created = await service.createWithdrawal('u1', 'rq_1');
+
+      expect(etherfuse.prepareWithdrawal).toHaveBeenCalledWith({
+        quoteRef: 'ord_1',
+        senderAddress: 'GWALLET',
+        customerRef: 'org_1',
+      });
+      const data = prisma.offrampTransaction.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        blindpayQuoteId: 'ord_1',
+        unsignedDelegationXdr: 'MONTADA',
+        provider: 'etherfuse',
+      });
+      expect(created.signing).toEqual({
+        delegationXdr: 'MONTADA',
+        trustlineXdr: null,
+      });
+    });
+
+    it('assinatura envia o pagamento conferido e grava o pedido', async () => {
+      const { service, prisma, etherfuse, ramp, transitions } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue(withdrawal());
+      etherfuse.submitWithdrawal.mockResolvedValue({
+        withdrawalRef: 'ord_1',
+        txHash: 'hash_1',
+      });
+
+      const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
+
+      expect(etherfuse.submitWithdrawal).toHaveBeenCalledWith({
+        quoteRef: 'ord_1',
+        senderAddress: 'GWALLET',
+        signedXdr: 'ASSINADA',
+        expectedXdr: 'MONTADA',
+      });
+      expect(transitions.withdrawal).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'saq_1' }),
+        { status: RampStatus.PROCESSING, source: RampEventSource.APP },
+        { etherfuseOrderId: 'ord_1', signedDelegationHash: 'hash_1' },
+      );
+      expect(ramp.submitOfframp).not.toHaveBeenCalled();
+      expect(sent.status).toBe('processing');
+    });
+
+    it('segundo toque no assinar, com o envio já feito, não envia de novo', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue(
+        withdrawal({
+          status: RampStatus.PROCESSING,
+          etherfuseOrderId: 'ord_1',
+        }),
+      );
+
+      const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
+
+      expect(etherfuse.submitWithdrawal).not.toHaveBeenCalled();
+      expect(sent.status).toBe('processing');
+    });
+
+    it('renovar faz nova cotação, novo pedido e novo envio a assinar', async () => {
+      const { service, prisma, etherfuse, ramp } = createHarness();
+      prisma.offrampTransaction.findFirst
+        .mockResolvedValueOnce(withdrawal())
+        .mockResolvedValueOnce(
+          withdrawal({
+            blindpayQuoteId: 'ord_2',
+            unsignedDelegationXdr: 'NOVA',
+            amountBrl: D(34900),
+          }),
+        );
+      etherfuse.quoteWithdrawal.mockResolvedValue({
+        ...PROVIDER_QUOTE,
+        quoteRef: 'ord_2',
+        usdCents: 2000,
+        fiatMinor: 34900,
+      });
+      etherfuse.prepareWithdrawal.mockResolvedValue({
+        delegationXdr: 'NOVA',
+        trustlineXdr: null,
+      });
+
+      const refreshed = await service.refreshWithdrawal('u1', 'saq_1');
+
+      expect(etherfuse.quoteWithdrawal).toHaveBeenCalledWith({
+        bankAccountRef: 'ef_bank',
+        usdCents: 2000,
+        walletRef: 'ef_wallet',
+        customerRef: 'org_1',
+      });
+      expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: { id: 'saq_1', status: RampStatus.DELEGATION_NEEDED },
+        data: {
+          blindpayQuoteId: 'ord_2',
+          unsignedDelegationXdr: 'NOVA',
+          amountBrl: 34900,
+        },
+      });
+      expect(ramp.refreshOfframpDelegation).not.toHaveBeenCalled();
+      expect(refreshed).toMatchObject({
+        fiatAmount: '349.00',
+        signing: { delegationXdr: 'NOVA', trustlineXdr: null },
+      });
+    });
+
+    describe('avisos de pedido', () => {
+      const ORDER = {
+        id: 'ord_1',
+        organizationId: 'org_1',
+        status: 'canceled',
+        source: { amount: '200', asset: 'MXN' },
+        fundingInstructions: null,
+      };
+
+      it('depósito cancelado vira "pagamento não chegou", com o aviso na trilha', async () => {
+        const { service, prisma, transitions } = createHarness();
+        const deposit = {
+          id: 'dep_1',
+          userId: 'u1',
+          status: RampStatus.AWAITING_PAYMENT,
+          paymentInstructions: SPEI,
+        };
+        prisma.onrampTransaction.findUnique.mockResolvedValue(deposit);
+
+        await service.applyEtherfuseOrder(ORDER as any, 'evt_1');
+
+        expect(prisma.onrampTransaction.findUnique).toHaveBeenCalledWith({
+          where: { etherfuseOrderId: 'ord_1' },
+        });
+        expect(transitions.deposit).toHaveBeenCalledWith(deposit, {
+          status: RampStatus.FAILED,
+          source: RampEventSource.WEBHOOK,
+          failureCode: 'PAYMENT_NOT_RECEIVED',
+          webhookEventId: 'evt_1',
+        });
+      });
+
+      it('saque enviado segue o pedido', async () => {
+        const { service, prisma, transitions } = createHarness();
+        const sent = withdrawal({
+          status: RampStatus.PROCESSING,
+          etherfuseOrderId: 'ord_1',
+        });
+        prisma.offrampTransaction.findUnique.mockResolvedValue(sent);
+
+        await service.applyEtherfuseOrder(
+          { ...ORDER, status: 'completed' } as any,
+          'evt_2',
+        );
+
+        expect(transitions.withdrawal).toHaveBeenCalledWith(sent, {
+          status: RampStatus.COMPLETED,
+          source: RampEventSource.WEBHOOK,
+          failureCode: null,
+          webhookEventId: 'evt_2',
+        });
+      });
+
+      it('pedido sem transação enviada (saque ainda sem assinatura) não muda nada', async () => {
+        const { service, transitions } = createHarness();
+
+        await service.applyEtherfuseOrder(
+          { ...ORDER, status: 'created' } as any,
+          'evt_3',
+        );
+
+        expect(transitions.deposit).not.toHaveBeenCalled();
+        expect(transitions.withdrawal).not.toHaveBeenCalled();
+      });
+    });
+
+    it('conciliação consulta o pedido pelo cliente da Etherfuse', async () => {
+      const { service, etherfuse, transitions } = createHarness();
+      const sent = withdrawal({
+        status: RampStatus.PROCESSING,
+        etherfuseOrderId: 'ord_1',
+      });
+      etherfuse.getWithdrawal.mockResolvedValue({
+        status: RampStatus.REFUNDED,
+        estimatedArrival: null,
+        failureCode: 'PROVIDER_FAILED',
+      });
+
+      await service.reconcileWithdrawal(sent as any);
+
+      expect(etherfuse.getWithdrawal).toHaveBeenCalledWith({
+        withdrawalRef: 'ord_1',
+        customerRef: 'org_1',
+      });
+      expect(transitions.withdrawal).toHaveBeenCalledWith(sent, {
+        status: RampStatus.REFUNDED,
+        source: RampEventSource.RECONCILIATION,
+        failureCode: 'PROVIDER_FAILED',
+      });
     });
   });
 });

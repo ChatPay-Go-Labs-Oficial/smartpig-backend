@@ -38,15 +38,16 @@ export class RampKycController {
   @ApiOperation({
     summary: 'Situação do cadastro num país',
     description:
-      'Consulta o provedor na hora: not_started, incomplete (com o que falta), in_review (também o pedido de informação respondido), approved, rejected (fix, redo ou final) ou info_requested (prazo e suspensão). Junto: provedor, data do último envio e se pode reenviar.',
+      'Consulta o provedor na hora: not_started, incomplete (com o que falta), in_review (também o pedido de informação respondido), approved, rejected (fix, redo ou final) ou info_requested (prazo e suspensão). Junto: provedor, data do último envio e se pode reenviar. Com provider=etherfuse (só MX), o cadastro da Etherfuse.',
   })
   async getSituation(
     @Param('country') country: string,
     @Query('userId') claimedUserId: string,
+    @Query('provider') provider: string | undefined,
     @CurrentUser() user: { id: string },
   ) {
     const userId = await this.assertOwner(user.id, claimedUserId);
-    return this.situations.getSituation(userId, country);
+    return this.situations.getSituation(userId, country, provider);
   }
 
   private async assertOwner(

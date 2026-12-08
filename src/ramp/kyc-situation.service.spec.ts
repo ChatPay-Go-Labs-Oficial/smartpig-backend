@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { BlindPayKycStatus } from '@prisma/client';
 import type { PrismaService } from '../infra/prisma/prisma.service';
 import { KycSituationService } from './kyc-situation.service';
+import type { EtherfuseKycService } from './etherfuse-kyc.service';
 import {
   BlindPayKycProvider,
   blindPayKycState,
@@ -43,9 +44,11 @@ describe('KycSituationService (cadastro em formato neutro)', () => {
     getInfoRequest: jest.fn(),
     fileLink: jest.fn(),
   };
+  const etherfuse = { getSituation: jest.fn() };
   const service = new KycSituationService(
     prisma as unknown as PrismaService,
     blindpay as unknown as BlindPayKycProvider,
+    etherfuse as unknown as EtherfuseKycService,
   );
 
   beforeEach(() => {
@@ -100,6 +103,40 @@ describe('KycSituationService (cadastro em formato neutro)', () => {
       await expect(service.getSituation('u1', 'US')).rejects.toMatchObject({
         response: { code: 'RAMP_COUNTRY_UNSUPPORTED' },
       });
+    });
+
+    it('com provider=etherfuse no México, o cadastro da Etherfuse', async () => {
+      const situation = { status: 'in_review', provider: 'etherfuse' };
+      etherfuse.getSituation.mockResolvedValue(situation);
+
+      await expect(service.getSituation('u1', 'MX', 'etherfuse')).resolves.toBe(
+        situation,
+      );
+      expect(etherfuse.getSituation).toHaveBeenCalledWith('u1');
+      expect(prisma.blindPayReceiver.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('Etherfuse fora do México ou provedor desconhecido: 400', async () => {
+      for (const [country, provider] of [
+        ['BR', 'etherfuse'],
+        ['MX', 'outro'],
+      ]) {
+        await expect(
+          service.getSituation('u1', country, provider),
+        ).rejects.toMatchObject({
+          response: { code: 'RAMP_ROUTE_UNAVAILABLE' },
+        });
+      }
+      expect(etherfuse.getSituation).not.toHaveBeenCalled();
+    });
+
+    it('provider=blindpay é o cadastro do país, como sem provedor', async () => {
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.getSituation('u1', 'MX', 'blindpay'),
+      ).resolves.toMatchObject({ country: 'MX', status: 'not_started' });
+      expect(etherfuse.getSituation).not.toHaveBeenCalled();
     });
   });
 

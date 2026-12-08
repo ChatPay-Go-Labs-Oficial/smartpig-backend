@@ -12,13 +12,23 @@ import { KycSituationService } from './kyc-situation.service';
 import { RampKycController } from './kyc.controller';
 import { RampTransitionsService } from './ramp-transitions.service';
 import { RampWebhookEventsService } from './ramp-webhook-events.service';
+import { EtherfuseKycService } from './etherfuse-kyc.service';
+import { EtherfuseRampProvider } from './providers/etherfuse-ramp.provider';
+import { EtherfuseController } from './etherfuse.controller';
+import { EtherfuseApiModule } from '../etherfuse-api/etherfuse-api.module';
 import { BlindPayModule } from '../blindpay/blindpay.module';
 import { WalletsModule } from '../wallets/wallets.module';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
-  imports: [AuthModule, BlindPayModule, WalletsModule, NotificationsModule],
+  imports: [
+    AuthModule,
+    BlindPayModule,
+    WalletsModule,
+    NotificationsModule,
+    EtherfuseApiModule,
+  ],
   providers: [
     RampService,
     RampKycService,
@@ -29,6 +39,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     KycSituationService,
     RampTransitionsService,
     RampWebhookEventsService,
+    EtherfuseKycService,
+    EtherfuseRampProvider,
   ],
   // A conciliação (jobs) confere depósito e saque pelas rotas neutras; o
   // lembrete do pedido de informação (jobs) usa o serviço do cadastro.
@@ -38,6 +50,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RampOrdersController,
     RampKycController,
     RampCapabilitiesAdminController,
+    EtherfuseController,
   ],
 })
 export class RampModule {}

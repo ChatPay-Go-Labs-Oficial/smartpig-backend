@@ -2,15 +2,9 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
-  HttpCode,
-  HttpStatus,
-  Logger,
   Param,
   Post,
   Query,
-  Req,
-  UnauthorizedException,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -24,11 +18,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { ConfigService } from '@nestjs/config';
-import { createHmac, timingSafeEqual } from 'crypto';
-// canonicalize implements RFC 8785 JCS (required by Etherfuse webhook verification)
-import canonicalize from 'canonicalize';
-import type { Request } from 'express';
 import { AccountOwnerService } from '../auth/privy/account-owner.service';
 import { CurrentUser } from '../auth/privy/current-user.decorator';
 import { PrivyAuthService } from '../auth/privy/privy-auth.service';
@@ -60,11 +49,8 @@ import {
 @ApiTags('Etherfuse Ramp')
 @Controller()
 export class EtherfuseRampController {
-  private readonly logger = new Logger(EtherfuseRampController.name);
-
   constructor(
     private readonly service: EtherfuseRampService,
-    private readonly config: ConfigService,
     private readonly accountOwner: AccountOwnerService,
     private readonly privyAuthService: PrivyAuthService,
   ) {}
@@ -716,65 +702,8 @@ export class EtherfuseRampController {
     return this.service.sandboxSimulatePayment(id, userId);
   }
 
-  // ─── Webhook (public, signature-verified) ───────────────────────────────────
-
-  @Post('webhooks/etherfuse')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({
-    summary: 'Etherfuse webhook handler',
-    description:
-      'Internal endpoint for Etherfuse event notifications (order_updated, kyc_updated, bank_account_updated). Signature verified via X-Signature header (RFC 8785 JCS + HMAC-SHA256).',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Event received',
-    schema: { example: { received: true } },
-  })
-  @ApiResponse({
-    status: 401,
-    description: 'Invalid or missing webhook signature',
-  })
-  async handleEtherfuseWebhook(
-    @Req() req: Request,
-    @Headers('x-signature') signature: string,
-    @Body() body: Record<string, unknown>,
-  ) {
-    this.verifyWebhookSignature(body, signature);
-
-    const eventType = body['eventType'] as string | undefined;
-
-    if (eventType === 'order_updated') {
-      const order = body['order'] as Record<string, unknown> | undefined;
-      if (order?.['id'] && order?.['status']) {
-        await this.service.handleOrderUpdated(
-          order['id'] as string,
-          order['status'] as string,
-        );
-      }
-    } else if (eventType === 'kyc_updated') {
-      const kycData = body['kyc_updated'] as
-        | Record<string, unknown>
-        | undefined;
-      if (kycData?.['customerId'] !== undefined) {
-        await this.service.handleKycUpdated(
-          kycData['customerId'] as string,
-          kycData['approved'] as boolean,
-        );
-      }
-    } else if (eventType === 'bank_account_updated') {
-      const account = body['bankAccount'] as
-        | Record<string, unknown>
-        | undefined;
-      if (account?.['id'] !== undefined) {
-        await this.service.handleBankAccountUpdated(
-          account['id'] as string,
-          account['compliant'] as boolean,
-        );
-      }
-    }
-
-    return { received: true };
-  }
+  // O aviso da Etherfuse saiu daqui (peça 1d, DT-30): a rota nova
+  // `webhooks/etherfuse` fica em src/ramp/etherfuse-webhook.controller.ts.
 
   /**
    * O dono local por tras do bearer. `claimedUserId` e o que o cliente mandou:
@@ -790,42 +719,5 @@ export class EtherfuseRampController {
       verifiedStellarAddresses,
       claimedUserId,
     );
-  }
-
-  private verifyWebhookSignature(
-    body: Record<string, unknown>,
-    signature: string,
-  ) {
-    const secret = this.config.get<string>('ETHERFUSE_WEBHOOK_SECRET');
-    if (!secret) {
-      // Espelha o webhook da BlindPay (ramp.controller.ts). Estes eventos
-      // alteram status de ordem, KYC e conformidade de conta bancária, então
-      // sem secret não há remetente verificável. Em produção falha fechado;
-      // fora dela segue, mas ruidosamente.
-      if (this.config.get<string>('NODE_ENV') === 'production') {
-        throw new UnauthorizedException('Webhook secret not configured');
-      }
-      this.logger.warn(
-        'ETHERFUSE_WEBHOOK_SECRET ausente — assinatura do webhook NÃO verificada',
-      );
-      return;
-    }
-
-    if (!signature) {
-      throw new UnauthorizedException('Missing X-Signature header');
-    }
-
-    // RFC 8785 JCS canonicalization
-    const canonicalized = canonicalize(body) ?? '';
-    const key = Buffer.from(secret, 'base64');
-    const hmac = createHmac('sha256', key).update(canonicalized).digest('hex');
-    const expected = `sha256=${hmac}`;
-
-    if (
-      expected.length !== signature.length ||
-      !timingSafeEqual(Buffer.from(expected), Buffer.from(signature))
-    ) {
-      throw new UnauthorizedException('Invalid webhook signature');
-    }
   }
 }

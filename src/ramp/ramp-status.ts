@@ -138,6 +138,46 @@ export function mapPayoutStatus(status: string): RampStatus {
   }
 }
 
+/**
+ * Estado a partir do pedido da Etherfuse (peça 1d).
+ *
+ * - `created`: no depósito, esperando o pagamento; no saque, o envio já saiu
+ *   da carteira (só consultamos depois dele) e a Etherfuse ainda não viu.
+ * - `funded`, `sourcingLiquidity` (dinheiro recebido, pagamento no dia útil
+ *   seguinte) e `claimable`: processando.
+ * - `canceled`: o prazo de pagamento venceu sem o dinheiro; no depósito, vira
+ *   "pagamento não chegou".
+ */
+export function mapEtherfuseOrderStatus(
+  status: string,
+  direction: 'deposit' | 'withdrawal',
+): { status: RampStatus; failureCode: RampFailureCode | null } {
+  switch (status) {
+    case 'created':
+      return {
+        status:
+          direction === 'deposit'
+            ? RampStatus.AWAITING_PAYMENT
+            : RampStatus.PROCESSING,
+        failureCode: null,
+      };
+    case 'completed':
+      return { status: RampStatus.COMPLETED, failureCode: null };
+    case 'failed':
+      return { status: RampStatus.FAILED, failureCode: 'PROVIDER_FAILED' };
+    case 'canceled':
+      return {
+        status: RampStatus.FAILED,
+        failureCode:
+          direction === 'deposit' ? 'PAYMENT_NOT_RECEIVED' : 'PROVIDER_FAILED',
+      };
+    case 'refunded':
+      return { status: RampStatus.REFUNDED, failureCode: 'PROVIDER_FAILED' };
+    default:
+      return { status: RampStatus.PROCESSING, failureCode: null };
+  }
+}
+
 export function toNeutralStatus(status: RampStatus): NeutralRampStatus {
   switch (status) {
     case RampStatus.AWAITING_PAYMENT:

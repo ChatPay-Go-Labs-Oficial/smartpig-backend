@@ -232,6 +232,9 @@ function fixBody(
       if (fix.sides === 'back') return t.back(doc);
       return t.both(doc);
     }
+    // Só no cadastro da Etherfuse, que não manda notificação (peça 1d).
+    case 'occupation':
+      return t.many;
   }
 }
 
