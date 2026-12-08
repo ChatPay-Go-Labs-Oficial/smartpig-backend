@@ -8,7 +8,7 @@ import type { KycSituationRejection, ProviderKycState } from '../kyc-situation';
 import type { KycFileLink, KycProviderAdapter } from './kyc-provider';
 
 /**
- * O cadastro da BlindPay atrás da interface de provedor (peça 1c). O serviço
+ * O cadastro da BlindPay atrás da interface de provedor. O serviço
  * do cadastro de hoje (`RampKycService`) segue fazendo o trabalho: consultar,
  * gravar, avisar, ler o pedido de informação e o link da foto. Aqui fica só a
  * tradução da situação da BlindPay para o formato neutro.

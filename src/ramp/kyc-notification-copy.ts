@@ -7,8 +7,8 @@ import type { KycFix } from './kyc-rejection';
  *
  * O Brasil em português é o do Figma. Os outros países tiram o "Pix"; o
  * espanhol segue o vocabulário do app ("registro", "depositar y retirar",
- * "tú"). Aprovados pelo Matheus em 08/12/2026. O nome do documento com o
- * artigo ("do RG", "de la INE") é o mesmo do app (`status.docOf`).
+ * "tú"). O nome do documento com o artigo ("do RG", "de la INE") é o mesmo
+ * do app (`status.docOf`).
  */
 export type KycNotificationType =
   | 'KYC_APPROVED'
@@ -232,7 +232,7 @@ function fixBody(
       if (fix.sides === 'back') return t.back(doc);
       return t.both(doc);
     }
-    // Só no cadastro da Etherfuse, que não manda notificação (peça 1d).
+    // Só no cadastro da Etherfuse, que não manda notificação.
     case 'occupation':
       return t.many;
   }

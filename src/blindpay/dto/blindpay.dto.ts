@@ -119,7 +119,7 @@ export interface BlindPayReceiver {
   source_of_funds_doc_file?: string | null;
   /**
    * Nascimento e endereço, como a pessoa deu. A Etherfuse recebe por trás os
-   * do cadastro do México (peça 1d).
+   * do cadastro do México.
    */
   date_of_birth?: string | null;
   address_line_1?: string | null;

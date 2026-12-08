@@ -267,7 +267,7 @@ export class SubmitRfiDto {
   @IsString()
   userId: string;
 
-  /** Peça 1c: um cadastro por país. */
+  /** Um cadastro por país. */
   @ApiProperty({
     description:
       'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',
@@ -398,7 +398,7 @@ export class CreateBankAccountDto {
   @IsString()
   userId: string;
 
-  /** Peça 1c: um cadastro por país. */
+  /** Um cadastro por país. */
   @ApiProperty({
     description:
       'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',
@@ -450,7 +450,7 @@ export class CreateBlockchainWalletDto {
   @IsString()
   userId: string;
 
-  /** Peça 1c: um cadastro por país. */
+  /** Um cadastro por país. */
   @ApiProperty({
     description:
       'País do cadastro. Sem ele: o do Brasil, se houver; senão, o único.',

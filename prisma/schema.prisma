@@ -184,13 +184,13 @@ model User {
   refreshTokens      RefreshToken[]
   auditLogs          ApiAuditLog[]
   managedVaults      ManagedVault[]
-  /// Um cadastro por país (peça 1c da Tranche 2).
+  /// Um cadastro por país.
   blindpayReceivers  BlindPayReceiver[]
   onrampTxns         OnrampTransaction[]
   offrampTxns        OfframpTransaction[]
   rampQuotes         RampQuote[]
   etherfuseCustomer  EtherfuseCustomer?
-  /// Cadastro da Etherfuse no México, pela API nova (peça 1d).
+  /// Cadastro da Etherfuse no México, pela API nova.
   etherfuseAccount   EtherfuseAccount?
   giftsSent          Gift[]                          @relation("giftsSent")
   giftsReceived      Gift[]                          @relation("giftsReceived")
@@ -999,7 +999,7 @@ model OnrampTransaction {
   receiverId          String
   blockchainWalletId  String
   blindpayPayinId     String?    @unique
-  /// Pedido na Etherfuse (peça 1d). O id do pedido é o da cotação.
+  /// Pedido na Etherfuse. O id do pedido é o da cotação.
   etherfuseOrderId    String?    @unique
   blindpayQuoteId     String?
   /// Moeda fiat do payin (BRL/MXN/ARS/COP).
@@ -1042,7 +1042,7 @@ model OfframpTransaction {
   receiverId            String
   bankAccountId         String
   blindpayPayoutId      String?    @unique
-  /// Pedido na Etherfuse (peça 1d), gravado quando o envio sai da carteira.
+  /// Pedido na Etherfuse, gravado quando o envio sai da carteira.
   etherfuseOrderId      String?    @unique
   blindpayQuoteId       String?
   amountUsdc            Decimal    @db.Decimal(20, 6)
@@ -1174,7 +1174,7 @@ model RampWebhookEvent {
   @@map("ramp_webhook_events")
 }
 
-/// Cadastro da Etherfuse no México (peça 1d da Tranche 2), feito sobre o
+/// Cadastro da Etherfuse no México, feito sobre o
 /// cadastro do México já aprovado na BlindPay: o backend manda por trás o que a
 /// pessoa já deu e junta o que falta. Um por conta. Código novo, separado das
 /// tabelas do protótipo (etherfuse_customers e as outras), que saem com ele.

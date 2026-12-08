@@ -25,7 +25,7 @@ export type KycRejection =
 
 export type KycFinalReason = 'duplicate' | 'blocked';
 
-/** O que é reenviado. A profissão só na Etherfuse (peça 1d). */
+/** O que é reenviado. A profissão só na Etherfuse. */
 export type KycFixItem =
   | 'document'
   | 'selfie'
@@ -60,7 +60,7 @@ export type KycFixReason =
   // Número fiscal e comprovante de endereço.
   | 'taxId'
   | 'addressProof'
-  // O provedor pede de novo sem dizer o motivo (Etherfuse, peça 1d).
+  // O provedor pede de novo sem dizer o motivo (Etherfuse).
   | 'resend';
 
 export interface KycFix {

@@ -107,7 +107,7 @@ describe('RampService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    // Sem país, a busca do cadastro olha os países da conta (peça 1c).
+    // Sem país, a busca do cadastro olha os países da conta.
     mockPrisma.blindPayReceiver.findMany.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
@@ -137,7 +137,7 @@ describe('RampService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('um cadastro por país: só olha o do país pedido (peça 1c)', async () => {
+    it('um cadastro por país: só olha o do país pedido', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r_mx' });
 
       await expect(
@@ -1487,7 +1487,7 @@ describe('RampService', () => {
         blockchainWalletId: 'w1',
         amountFiat: 50000,
       });
-      // Rota de hoje, sem país: o único cadastro da conta (peça 1c).
+      // Rota de hoje, sem país: o único cadastro da conta.
       expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
         where: { userId_country: { userId: 'u1', country: 'MX' } },
         select: { id: true, country: true },

@@ -27,7 +27,7 @@ const EXPECTED_PUBLIC: Record<string, number> = {
   'auth/auth.controller.ts': 1,
   // Webhook da BlindPay: autenticado por HMAC Svix, não por bearer.
   'ramp/ramp.controller.ts': 1,
-  // Etherfuse (peça 1d): o aviso, autenticado por HMAC com o segredo de cada
+  // Etherfuse: o aviso, autenticado por HMAC com o segredo de cada
   // tipo; a página da selfie, aberta por código de uso único e 2 minutos; e a
   // chave pública do PigFi, que a Etherfuse lê para conferir o token.
   'ramp/etherfuse.controller.ts': 3,

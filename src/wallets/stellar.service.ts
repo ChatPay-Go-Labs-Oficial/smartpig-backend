@@ -378,7 +378,7 @@ export class StellarService {
 
   /**
    * Envio de USDC da carteira da pessoa para um endereço, com memo: o saque
-   * pela Etherfuse (peça 1d), que diz para onde mandar. Mesmo padrão do
+   * pela Etherfuse, que diz para onde mandar. Mesmo padrão do
    * `buildPathPaymentXdr`: a tesouraria é a origem da transação, com taxa 0, e
    * assina; a operação sai da carteira da pessoa, que assina no aparelho; o
    * envio passa pelo `submitFeeBumpTransaction`, que confere a transação.

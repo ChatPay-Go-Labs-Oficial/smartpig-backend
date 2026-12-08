@@ -8,8 +8,8 @@ export interface KycFileLink {
 }
 
 /**
- * O que um provedor de cadastro faz (peça 1c). A BlindPay é a primeira; a
- * Etherfuse entra no México pela mesma porta (peça 1d). `R` é o cadastro como
+ * O que um provedor de cadastro faz. A BlindPay é a primeira; a
+ * Etherfuse entra no México pela mesma porta. `R` é o cadastro como
  * o banco guarda para esse provedor.
  *
  * Criar, reenviar e responder ao pedido de informação seguem nas rotas de

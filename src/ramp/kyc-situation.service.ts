@@ -35,10 +35,10 @@ type ReceiverWithFacts = Prisma.BlindPayReceiverGetPayload<{
 }>;
 
 /**
- * O cadastro em formato neutro (peça 1c): a situação em cada país, igual para
+ * O cadastro em formato neutro: a situação em cada país, igual para
  * qualquer provedor, e o pedido de informação e o link da foto pela interface
  * de provedor. O cadastro de cada país é da BlindPay; no México, a Etherfuse
- * tem o seu, só quando a pessoa precisa (peça 1d), consultado com o provedor.
+ * tem o seu, só quando a pessoa precisa, consultado com o provedor.
  */
 @Injectable()
 export class KycSituationService {
@@ -102,7 +102,7 @@ export class KycSituationService {
     );
   }
 
-  /** Link temporário de um arquivo do próprio cadastro (peça 1b). */
+  /** Link temporário de um arquivo do próprio cadastro. */
   async fileLink(
     userId: string,
     item: KycFileItem,

@@ -40,7 +40,7 @@ const INSTRUCTION_INTERVAL_MS = 750;
 const ASSETS_TTL_MS = 60 * 60_000;
 
 /**
- * A Etherfuse atrás da interface de provedor (peça 1d), no México: depósito
+ * A Etherfuse atrás da interface de provedor, no México: depósito
  * por SPEI em pesos e saque para a CLABE. Concentra o que é dela: unidades,
  * câmbio, taxas, estados e erros.
  *

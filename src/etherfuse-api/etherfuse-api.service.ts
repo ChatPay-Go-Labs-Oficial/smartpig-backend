@@ -25,11 +25,11 @@ import type {
 
 /**
  * Cliente da API nova da Etherfuse (v2). Código novo, separado do protótipo
- * (`src/etherfuse`), que usa a API antiga, desligada em 17/01/2027 (DT-31).
+ * (`src/etherfuse`), que usa a API antiga, desligada em 17/01/2027.
  *
  * A chave vai crua no cabeçalho `Authorization`, sem "Bearer". Sem a chave, o
  * backend sobe normalmente e as chamadas recusam: a rota da Etherfuse começa
- * desligada na configuração (2b).
+ * desligada na configuração das rotas.
  */
 @Injectable()
 export class EtherfuseApiService {

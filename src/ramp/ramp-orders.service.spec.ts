@@ -263,7 +263,7 @@ describe('RampOrdersService', () => {
         amount: '200',
       });
 
-      // Um cadastro por país (peça 1c): vale o do país do pedido.
+      // Um cadastro por país: vale o do país do pedido.
       expect(prisma.blindPayReceiver.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId_country: { userId: 'u1', country: 'MX' } },
@@ -524,7 +524,7 @@ describe('RampOrdersService', () => {
 
       const deposit = await service.createDeposit('u1', 'rq_1');
 
-      // O cadastro do país da cotação guardada (peça 1c).
+      // O cadastro do país da cotação guardada.
       expect(prisma.blindPayReceiver.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId_country: { userId: 'u1', country: 'MX' } },

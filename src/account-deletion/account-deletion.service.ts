@@ -225,7 +225,7 @@ export class AccountDeletionService {
     userId: string,
     privyUserId: string,
   ): Promise<void> {
-    // Um cadastro por país (Tranche 2, peça 1c): o passo só conta como feito
+    // Um cadastro por país: o passo só conta como feito
     // com todos apagados. Repetir é seguro: um já apagado conta como apagado.
     const receivers = await this.prisma.blindPayReceiver.findMany({
       where: { userId },

@@ -56,7 +56,7 @@ export class EtherfuseDocumentDto {
 }
 
 /**
- * Cadastro da Etherfuse no México (peça 1d). No primeiro envio, RFC,
+ * Cadastro da Etherfuse no México. No primeiro envio, RFC,
  * profissão e comprovante; no reenvio, só o que a Etherfuse pediu para
  * corrigir (inclusive um documento novo). Os arquivos sobem antes por
  * POST /ramp/upload, como no resto do cadastro.

@@ -41,7 +41,7 @@ export const envSchema = Joi.object({
   // Etherfuse
   ETHERFUSE_API_KEY: Joi.string().optional(),
   ETHERFUSE_BASE_URL: Joi.string().uri().optional(),
-  // Avisos: uma inscrição por tipo, cada uma com o seu segredo (peça 1d).
+  // Avisos: uma inscrição por tipo, cada uma com o seu segredo.
   ETHERFUSE_WEBHOOK_SECRET_ORDER: Joi.string().allow('').optional(),
   ETHERFUSE_WEBHOOK_SECRET_KYC: Joi.string().allow('').optional(),
   ETHERFUSE_WEBHOOK_SECRET_PAYMENT_ACCOUNT: Joi.string().allow('').optional(),

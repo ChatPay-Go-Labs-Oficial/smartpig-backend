@@ -57,7 +57,7 @@ import {
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 const ALLOWED_UPLOAD_MIMES = ['image/jpeg', 'image/png', 'application/pdf'];
 
-/** Peça 1c: um cadastro por país. */
+/** Um cadastro por país. */
 const COUNTRY_QUERY = ApiQuery({
   name: 'country',
   required: false,

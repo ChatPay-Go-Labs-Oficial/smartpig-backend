@@ -71,7 +71,7 @@ describe('BlindPayService.deleteCustomer', () => {
     );
   });
 
-  it('treats a failed delete as success when the customer no longer exists (Tranche 2, peça 1c)', async () => {
+  it('treats a failed delete as success when the customer no longer exists', async () => {
     // O sandbox responde 500 ao DELETE de um cliente já apagado, e 400
     // CUSTOMERS_NOT_FOUND à consulta (08/12/2026).
     const { service, http } = createService();

@@ -255,7 +255,7 @@ export class BlindPayService implements OnModuleInit {
    *
    * A BlindPay não devolve 404 para um cliente já apagado: o sandbox respondeu
    * 500 ao segundo DELETE, e 400 `CUSTOMERS_NOT_FOUND` à consulta (08/12/2026).
-   * Com um cadastro por país (Tranche 2, peça 1c), o vigia repete a exclusão
+   * Com um cadastro por país, o vigia repete a exclusão
    * de todos quando um falha. Por isso, antes de dar erro, a consulta confirma
    * se o cliente ainda existe.
    *

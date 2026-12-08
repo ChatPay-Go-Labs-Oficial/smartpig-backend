@@ -67,7 +67,7 @@ type BaseReceiver = Prisma.BlindPayReceiverGetPayload<{
 }>;
 
 /**
- * Cadastro da Etherfuse no México (peça 1d, decisão 7: só quando precisar),
+ * Cadastro da Etherfuse no México (só quando a pessoa precisa),
  * feito sobre o cadastro do México já aprovado na BlindPay. A pessoa dá só o
  * que falta (RFC, profissão, comprovante de endereço) e faz a selfie na tela
  * da Etherfuse; o resto vai por trás, do cadastro do México, quando a

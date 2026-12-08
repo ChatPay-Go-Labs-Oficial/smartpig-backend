@@ -36,7 +36,7 @@ interface Options {
   request?: Record<string, unknown> | null;
   wallet?: { stellarAddress: string; isActivated: boolean } | null;
   receiver?: { blindpayReceiverId: string } | null;
-  /** Um cadastro por país (Tranche 2, peça 1c); no lugar de `receiver`. */
+  /** Um cadastro por país; no lugar de `receiver`. */
   receivers?: { blindpayReceiverId: string }[];
   failOnChain?: boolean;
   failScrub?: boolean;
@@ -472,7 +472,7 @@ describe('AccountDeletionService · failure injected at each step', () => {
     expect(updates.some((u) => 'privyUserId' in u)).toBe(false);
   });
 
-  it('deletes every BlindPay customer, one per country (Tranche 2, peça 1c)', async () => {
+  it('deletes every BlindPay customer, one per country', async () => {
     const { service, blindpay, updates } = createService({
       receivers: [
         { blindpayReceiverId: 'cus-br' },

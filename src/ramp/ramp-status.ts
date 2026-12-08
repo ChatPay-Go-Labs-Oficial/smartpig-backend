@@ -139,7 +139,7 @@ export function mapPayoutStatus(status: string): RampStatus {
 }
 
 /**
- * Estado a partir do pedido da Etherfuse (peça 1d).
+ * Estado a partir do pedido da Etherfuse.
  *
  * - `created`: no depósito, esperando o pagamento; no saque, o envio já saiu
  *   da carteira (só consultamos depois dele) e a Etherfuse ainda não viu.

@@ -1,4 +1,4 @@
--- Peça 1c da Tranche 2: um cadastro por país. O índice único passa de conta
+-- Um cadastro por país. O índice único passa de conta
 -- para conta e país; nada do que existe muda (hoje cada conta tem um só).
 
 -- DropIndex

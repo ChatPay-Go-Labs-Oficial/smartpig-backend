@@ -69,7 +69,7 @@ describe('RampKycService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    // Sem país, a busca do cadastro olha os países da conta (peça 1c).
+    // Sem país, a busca do cadastro olha os países da conta.
     mockPrisma.blindPayReceiver.findMany.mockResolvedValue([]);
     mockPrisma.blindPayReceiver.update.mockResolvedValue({
       kycUpdatedAt: new Date('2026-08-04T12:00:00Z'),
@@ -130,7 +130,7 @@ describe('RampKycService', () => {
       });
     });
 
-    it('pending_review da BlindPay conta como em análise (DT-36)', async () => {
+    it('pending_review da BlindPay conta como em análise', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_1',
         userId: 'user_1',
@@ -148,7 +148,7 @@ describe('RampKycService', () => {
       expect(mockNotifications.notify).not.toHaveBeenCalled();
     });
 
-    it('com país, consulta o cadastro daquele país (peça 1c)', async () => {
+    it('com país, consulta o cadastro daquele país', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         id: 'loc_mx',
         userId: 'user_1',
@@ -321,7 +321,7 @@ describe('RampKycService', () => {
       });
     });
 
-    it('com país, refaz o cadastro daquele país (peça 1c)', async () => {
+    it('com país, refaz o cadastro daquele país', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
         ...REJECTED_RECEIVER,
         kycStatus: BlindPayKycStatus.VERIFYING,

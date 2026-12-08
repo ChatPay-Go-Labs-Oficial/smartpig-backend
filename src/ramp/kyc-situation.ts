@@ -2,13 +2,13 @@ import type { RampProvider } from './ramp-capabilities.service';
 import type { KycFinalReason, KycFix } from './kyc-rejection';
 
 /**
- * Situação do cadastro em formato neutro, igual para qualquer provedor (peça
- * 1c da Tranche 2, critérios 4 e 6 do entregável). É o que o app mostra em
- * "Sua verificação", na Carteira, na Home, no Perfil e no Depositar e Sacar.
+ * Situação do cadastro em formato neutro, igual para qualquer provedor. É o que
+ * o app mostra em "Sua verificação", na Carteira, na Home, no Perfil e no
+ * Depositar e Sacar.
  *
  * - `not_started`: sem cadastro no país.
  * - `incomplete`: cadastro criado sem a conta dos saques ou sem a carteira (o
- *   envio parou no meio); `missing` diz o que falta. Na Etherfuse (peça 1d),
+ *   envio parou no meio); `missing` diz o que falta. Na Etherfuse,
  *   o que a pessoa ainda precisa dar: RFC, profissão, comprovante, selfie.
  * - `in_review`: em análise. Também o pedido de informação já respondido
  *   (`answeredAt`), antes de o provedor mudar a situação.
@@ -30,7 +30,7 @@ export type KycSituationStatus =
 
 /**
  * O que falta num envio que parou no meio. Os quatro últimos são do cadastro
- * da Etherfuse (peça 1d); `selfie` é a tela da Etherfuse, que também mostra
+ * da Etherfuse; `selfie` é a tela da Etherfuse, que também mostra
  * os termos dela.
  */
 export type KycMissingItem =

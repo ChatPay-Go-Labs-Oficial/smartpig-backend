@@ -226,7 +226,7 @@ describe('RampController — itens do cadastro', () => {
     const kycService = {
       analyzeFile: jest.fn().mockResolvedValue({ quality: 'good' }),
     };
-    // O link da foto passa pela interface de provedor (peça 1c).
+    // O link da foto passa pela interface de provedor.
     const kycSituations = {
       fileLink: jest.fn().mockResolvedValue({
         url: 'https://signed/selfie.jpg',
@@ -308,7 +308,7 @@ describe('RampController — itens do cadastro', () => {
     );
   });
 
-  it('link da foto: com o país, do cadastro daquele país (peça 1c)', async () => {
+  it('link da foto: com o país, do cadastro daquele país', async () => {
     const { controller, kycSituations } = kycHarness();
 
     await controller.getKycFileLink(

@@ -5,7 +5,7 @@ import { getRampRail } from './ramp-rail-validation';
 
 /**
  * Onde está o cadastro da conta no país. Cada conta tem no máximo um cadastro
- * por país (peça 1c da Tranche 2).
+ * por país.
  *
  * Sem país (rotas de hoje e o app das lojas, que só tem o Pix): o do Brasil,
  * se houver; senão, o único. Com cadastros em mais de um país e nenhum no

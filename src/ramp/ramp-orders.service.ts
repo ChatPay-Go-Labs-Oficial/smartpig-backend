@@ -742,7 +742,7 @@ export class RampOrdersService {
     return account;
   }
 
-  /** O cadastro aprovado da conta no país do pedido (peça 1c: um por país). */
+  /** O cadastro aprovado da conta no país do pedido (um por país). */
   private async approvedReceiver(userId: string, country: string) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: await receiverWhere(this.prisma, userId, country),

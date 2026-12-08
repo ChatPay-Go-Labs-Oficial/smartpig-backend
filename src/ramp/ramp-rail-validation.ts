@@ -778,7 +778,7 @@ export type PaymentInstructions =
       method: 'spei';
       clabe: string;
       /**
-       * Na Etherfuse (peça 1d): o número de referência, que vai na
+       * Na Etherfuse: o número de referência, que vai na
        * transferência; banco e favorecido da conta de destino; o valor exato,
        * em pesos; o prazo; e o final da CLABE de onde o dinheiro tem de sair.
        */

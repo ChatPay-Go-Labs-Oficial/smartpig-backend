@@ -97,7 +97,7 @@ describe('UsernamesService', () => {
     expect(stellar.hasTrustline).toHaveBeenCalledTimes(2);
   });
 
-  it('is verified when any cadastro is approved, with that name (Tranche 2, peça 1c)', async () => {
+  it('is verified when any cadastro is approved, with that name', async () => {
     const { service, prisma } = setup();
     prisma.user.findUnique.mockResolvedValue({
       name: 'João Silva',

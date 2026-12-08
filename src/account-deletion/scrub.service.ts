@@ -75,7 +75,7 @@ export class ScrubService {
 
   /**
    * The CPF lives here. It is the most sensitive column in the database. One
-   * receiver per country (Tranche 2, peça 1c): every one is scrubbed.
+   * receiver per country: every one is scrubbed.
    */
   private async scrubBlindPay(tx: Prisma.TransactionClient, userId: string) {
     const receivers = await tx.blindPayReceiver.findMany({
@@ -180,10 +180,10 @@ export class ScrubService {
   }
 
   /**
-   * O cadastro da Etherfuse no México (peça 1d). Ficam o id do cliente e a
+   * O cadastro da Etherfuse no México. Ficam o id do cliente e a
    * situação, que ligam os pedidos da trilha à Etherfuse; o RFC, a profissão,
    * os arquivos, a CLABE e a carteira saem. O cliente na Etherfuse fica com o
-   * que ela guarda (DT-38).
+   * que ela guarda: ela não tem rota para apagar o cliente.
    */
   private async scrubEtherfuseAccount(
     tx: Prisma.TransactionClient,

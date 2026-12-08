@@ -6,7 +6,7 @@ import { PrivyAuthService } from '../auth/privy/privy-auth.service';
 import { KycSituationService } from './kyc-situation.service';
 
 /**
- * O cadastro em formato neutro (peça 1c), igual em todo país e provedor. Só
+ * O cadastro em formato neutro, igual em todo país e provedor. Só
  * códigos: os textos ficam no app. Criar, reenviar e responder ao pedido de
  * informação seguem nas rotas de hoje (`ramp/receiver/...`), com o país. A
  * conta vem do token, como nas outras rotas de rampa.

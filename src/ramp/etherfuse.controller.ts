@@ -44,7 +44,7 @@ const WEBHOOK_SECRET_KEYS: Record<string, string> = {
 };
 
 /**
- * A Etherfuse no México (peça 1d): o cadastro dela, que só existe sobre o
+ * A Etherfuse no México: o cadastro dela, que só existe sobre o
  * cadastro do México aprovado na BlindPay, a página que abre a tela da
  * selfie, a chave pública do PigFi e os avisos. A situação sai na rota
  * neutra (`GET ramp/kyc/MX?provider=etherfuse`); depósito e saque, nas rotas

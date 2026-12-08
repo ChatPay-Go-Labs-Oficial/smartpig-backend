@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 /**
- * Inscrições de avisos da Etherfuse (peça 1d): uma por tipo, cada uma com o
+ * Inscrições de avisos da Etherfuse: uma por tipo, cada uma com o
  * seu segredo, que a Etherfuse mostra uma vez só, na criação.
  *
  *   node scripts/etherfuse-webhooks.cjs list

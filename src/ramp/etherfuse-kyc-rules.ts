@@ -11,7 +11,7 @@ import {
 } from './kyc-situation';
 
 /**
- * Regras do cadastro da Etherfuse no México (peça 1d), sem Nest nem banco.
+ * Regras do cadastro da Etherfuse no México, sem Nest nem banco.
  *
  * A Etherfuse pede o cadastro em etapas e só aceita o que lista na hora (o
  * que chega antes é descartado): primeiro os dados pessoais (com o RFC e o

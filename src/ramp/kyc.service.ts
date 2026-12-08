@@ -146,7 +146,7 @@ export class RampKycService {
   }
 
   /**
-   * O mesmo, para um cadastro já achado: a situação neutra (peça 1c) também
+   * O mesmo, para um cadastro já achado: a situação neutra também
    * passa por aqui, e a mudança é gravada e avisada do mesmo jeito.
    */
   async refreshStatus(receiver: BlindPayReceiverRow): Promise<KycStatusResult> {

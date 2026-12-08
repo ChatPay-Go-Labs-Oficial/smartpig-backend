@@ -23,7 +23,7 @@ import {
 } from './ramp-rails';
 import { UpdateRampRouteConfigDto } from './dto/ramp-capabilities.dto';
 
-/** Provedores que atendem rotas de rampa. A Etherfuse, só no México (peça 1d). */
+/** Provedores que atendem rotas de rampa. A Etherfuse, só no México. */
 export const RAMP_PROVIDERS = ['blindpay', 'etherfuse'] as const;
 export type RampProvider = (typeof RAMP_PROVIDERS)[number];
 

@@ -1,4 +1,4 @@
--- Peça 1d da Tranche 2: a Etherfuse no México, pela API nova.
+-- A Etherfuse no México, pela API nova.
 
 -- AlterTable
 ALTER TABLE "onramp_transactions" ADD COLUMN "etherfuseOrderId" TEXT;

@@ -13,7 +13,7 @@ function createService(
   options: {
     wallets?: { id: string; stellarAddress: string }[];
     receiverId?: string | null;
-    /** Um cadastro por país (Tranche 2, peça 1c); no lugar de `receiverId`. */
+    /** Um cadastro por país; no lugar de `receiverId`. */
     receiverIds?: string[];
     customerId?: string | null;
     gifts?: { id: string; status: string }[];
@@ -253,7 +253,7 @@ describe('ScrubService', () => {
       expect(dataOf(calls, 'blindPayBankAccount').details).toBe(Prisma.DbNull);
     });
 
-    it('clears every cadastro, one per country (Tranche 2, peça 1c)', async () => {
+    it('clears every cadastro, one per country', async () => {
       const { service, tx } = createService({ receiverIds: ['r-br', 'r-mx'] });
 
       await service.scrub(USER);

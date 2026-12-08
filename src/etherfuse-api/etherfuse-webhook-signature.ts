@@ -6,7 +6,7 @@ import canonicalize from 'canonicalize';
  * (docs.etherfuse.com, "Verifying Webhooks"): HMAC-SHA256 sobre o corpo no
  * formato canônico (RFC 8785), com o segredo da inscrição decodificado em
  * base64 de URL (`-` e `_`). O protótipo decodificava em base64 comum, e a
- * conta não fechava com segredo que tivesse `-` ou `_` (DT-30).
+ * conta não fechava com segredo que tivesse `-` ou `_`.
  *
  * Cada tipo de aviso tem a sua inscrição e o seu segredo.
  */

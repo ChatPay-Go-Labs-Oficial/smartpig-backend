@@ -702,8 +702,8 @@ export class EtherfuseRampController {
     return this.service.sandboxSimulatePayment(id, userId);
   }
 
-  // O aviso da Etherfuse saiu daqui (peça 1d, DT-30): a rota nova
-  // `webhooks/etherfuse` fica em src/ramp/etherfuse-webhook.controller.ts.
+  // O aviso da Etherfuse saiu daqui: a rota nova `webhooks/etherfuse` fica em
+  // src/ramp/etherfuse.controller.ts.
 
   /**
    * O dono local por tras do bearer. `claimedUserId` e o que o cliente mandou:
