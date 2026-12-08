@@ -8,12 +8,14 @@ export type NeutralRampStatus =
   | 'on_hold'
   | 'completed'
   | 'failed'
-  | 'refunded';
+  | 'refunded'
+  | 'expired';
 
 const FINAL_STATUSES: ReadonlySet<RampStatus> = new Set([
   RampStatus.COMPLETED,
   RampStatus.FAILED,
   RampStatus.REFUNDED,
+  RampStatus.EXPIRED,
 ]);
 
 export function isFinalRampStatus(status: RampStatus): boolean {
@@ -38,18 +40,27 @@ const STAGE: Record<RampStatus, number> = {
   [RampStatus.COMPLETED]: 2,
   [RampStatus.FAILED]: 2,
   [RampStatus.REFUNDED]: 2,
+  [RampStatus.EXPIRED]: 2,
 };
 
 /**
- * Se a transação pode ir de `from` para `to`. Estado final não muda, com uma
- * exceção: a falha pode virar estorno, quando o dinheiro volta depois dela.
+ * Se a transação pode ir de `from` para `to`. Estado final não muda, com
+ * exceções em que o provedor mostra que o dinheiro andou depois:
+ * - a falha vira estorno, quando o dinheiro volta depois dela;
+ * - a falha vira concluída: na Argentina, a BlindPay reabre o depósito que
+ *   falhou por falta de pagamento se a transferência chega depois;
+ * - o expirado segue o provedor, se a assinatura chegou junto com o prazo.
  * Em andamento, "processando" e "retida" vão e voltam.
  */
 export function canTransitionRamp(from: RampStatus, to: RampStatus): boolean {
   if (from === to) return false;
-  if (isFinalRampStatus(from)) {
-    return from === RampStatus.FAILED && to === RampStatus.REFUNDED;
+  if (from === RampStatus.EXPIRED) return STAGE[to] >= 1;
+  if (from === RampStatus.FAILED) {
+    return to === RampStatus.REFUNDED || to === RampStatus.COMPLETED;
   }
+  if (isFinalRampStatus(from)) return false;
+  // Só expira o que ainda não andou.
+  if (to === RampStatus.EXPIRED) return STAGE[from] === 0;
   return STAGE[to] >= STAGE[from];
 }
 
@@ -141,7 +152,17 @@ export function toNeutralStatus(status: RampStatus): NeutralRampStatus {
       return 'failed';
     case RampStatus.REFUNDED:
       return 'refunded';
+    case RampStatus.EXPIRED:
+      return 'expired';
     default:
       return 'processing';
   }
+}
+
+/**
+ * Estado nas rotas de hoje, que o app das lojas lê. Ele não conhece
+ * "expirado" e mostraria "em andamento" para sempre: lá, vira falha.
+ */
+export function toLegacyRampStatus(status: RampStatus): RampStatus {
+  return status === RampStatus.EXPIRED ? RampStatus.FAILED : status;
 }

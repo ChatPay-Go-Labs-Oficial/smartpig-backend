@@ -119,6 +119,10 @@ export class RampTransitionsService {
         ...(isFailedRampStatus(change.status)
           ? { failureCode: failureCodeFor(current.failureCode, change) }
           : {}),
+        // Concluída depois de uma falha: o motivo da falha deixa de valer.
+        ...(change.status === RampStatus.COMPLETED
+          ? { failureCode: null }
+          : {}),
       };
       const from = current.status;
       const moved = await this.prisma.$transaction(async (tx) => {

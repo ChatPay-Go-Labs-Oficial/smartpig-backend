@@ -52,6 +52,9 @@ enum RampStatus {
   COMPLETED
   FAILED
   REFUNDED
+  /// Saque que ninguém assinou no prazo: nada saiu da carteira e nada existe
+  /// no provedor. Encerrado pela conciliação, sem aviso no celular.
+  EXPIRED
 }
 
 /// Sentido de uma rota de rampa: depósito (moeda local → dólar digital) ou saque.
@@ -1002,6 +1005,8 @@ model OnrampTransaction {
   /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um depósito.
   rampQuoteId         String?    @unique
   completedAt         DateTime?
+  /// Última conferência com o provedor pela conciliação.
+  reconciledAt        DateTime?
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
@@ -1012,6 +1017,7 @@ model OnrampTransaction {
 
   @@index([userId, status])
   @@index([blindpayPayinId])
+  @@index([status, updatedAt])
   @@map("onramp_transactions")
 }
 
@@ -1040,6 +1046,8 @@ model OfframpTransaction {
   /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um saque.
   rampQuoteId           String?    @unique
   completedAt           DateTime?
+  /// Última conferência com o provedor pela conciliação.
+  reconciledAt          DateTime?
   createdAt             DateTime   @default(now())
   updatedAt             DateTime   @updatedAt
 
@@ -1050,6 +1058,7 @@ model OfframpTransaction {
 
   @@index([userId, status])
   @@index([blindpayPayoutId])
+  @@index([status, updatedAt])
   @@map("offramp_transactions")
 }
 

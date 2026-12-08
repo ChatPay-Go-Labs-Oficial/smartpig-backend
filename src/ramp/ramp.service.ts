@@ -32,6 +32,7 @@ import {
   isFinalRampStatus,
   mapPayinStatus,
   mapPayoutStatus,
+  toLegacyRampStatus,
   withdrawalFailureCode,
 } from './ramp-status';
 import {
@@ -440,7 +441,7 @@ export class RampService {
         ...fiat(transaction, transaction.amountBrl),
         amountUsdc:
           transaction.amountUsdc?.div(ONRAMP_USDC_SCALE).toFixed(2) ?? null,
-        status: transaction.status,
+        status: toLegacyRampStatus(transaction.status),
         completedAt: transaction.completedAt,
         createdAt: transaction.createdAt,
       })),
@@ -449,7 +450,7 @@ export class RampService {
         direction: 'OFFRAMP' as const,
         ...fiat(transaction, transaction.amountBrl),
         amountUsdc: transaction.amountUsdc.div(OFFRAMP_USDC_SCALE).toFixed(6),
-        status: transaction.status,
+        status: toLegacyRampStatus(transaction.status),
         completedAt: transaction.completedAt,
         createdAt: transaction.createdAt,
       })),

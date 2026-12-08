@@ -26,7 +26,13 @@ import {
   type ResolvedFiatAmount,
 } from '../ramp-rail-validation';
 import type { RampRail } from '../ramp-rails';
-import { mapPayinStatus, mapPayoutStatus } from '../ramp-status';
+import {
+  depositFailureCode,
+  isFailedRampStatus,
+  mapPayinStatus,
+  mapPayoutStatus,
+  withdrawalFailureCode,
+} from '../ramp-status';
 import type {
   ProviderDepositState,
   ProviderQuote,
@@ -247,9 +253,13 @@ export class BlindPayRampProvider implements RampProviderAdapter {
     depositRef: string;
   }): Promise<ProviderDepositState> {
     const payin = await this.blindpay.getPayin(params.depositRef);
+    const status = mapPayinStatus(payin.status, payin.tracking_payment?.step);
     return {
-      status: mapPayinStatus(payin.status, payin.tracking_payment?.step),
+      status,
       instructions: extractPaymentInstructions(params.rail.payinMethod, payin),
+      failureCode: isFailedRampStatus(status)
+        ? depositFailureCode(payin.tracking_payment?.step)
+        : null,
     };
   }
 
@@ -295,10 +305,14 @@ export class BlindPayRampProvider implements RampProviderAdapter {
     withdrawalRef: string;
   }): Promise<ProviderWithdrawalState> {
     const payout = await this.blindpay.getPayout(params.withdrawalRef);
+    const status = mapPayoutStatus(payout.status);
     return {
-      status: mapPayoutStatus(payout.status),
+      status,
       estimatedArrival:
         payout.tracking_payment?.estimated_time_of_arrival ?? null,
+      failureCode: isFailedRampStatus(status)
+        ? withdrawalFailureCode(payout.tracking_payment?.provider_status)
+        : null,
     };
   }
 

@@ -150,6 +150,59 @@ describe('RampTransitionsService', () => {
     expect(data).toEqual({ status: RampStatus.PROCESSING });
   });
 
+  it('saque expirado: encerra sem motivo e sem aviso no celular', async () => {
+    const { service, prisma, notifications } = harness();
+    prisma.offrampTransaction.findUnique.mockResolvedValue(
+      deposit(RampStatus.EXPIRED),
+    );
+
+    await service.withdrawal(deposit(RampStatus.DELEGATION_NEEDED), {
+      status: RampStatus.EXPIRED,
+      source: RampEventSource.RECONCILIATION,
+    });
+
+    const data = prisma.offrampTransaction.updateMany.mock.calls[0][0].data;
+    expect(data).toEqual({
+      status: RampStatus.EXPIRED,
+      completedAt: expect.any(Date),
+    });
+    expect(prisma.rampStatusEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromStatus: RampStatus.DELEGATION_NEEDED,
+        toStatus: RampStatus.EXPIRED,
+        source: RampEventSource.RECONCILIATION,
+      }),
+    });
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('concluído depois da falha apaga o motivo e avisa a conclusão', async () => {
+    const { service, prisma, notifications } = harness();
+    const failed = {
+      ...deposit(RampStatus.FAILED),
+      failureCode: 'PAYMENT_NOT_RECEIVED',
+    };
+
+    await service.deposit(failed, {
+      status: RampStatus.COMPLETED,
+      source: RampEventSource.RECONCILIATION,
+    });
+
+    expect(prisma.onrampTransaction.updateMany).toHaveBeenCalledWith({
+      where: { id: 'dep_1', status: RampStatus.FAILED },
+      data: expect.objectContaining({
+        status: RampStatus.COMPLETED,
+        failureCode: null,
+      }),
+    });
+    expect(notifications.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'ONRAMP_COMPLETED',
+        dedupeKey: 'onramp:dep_1:COMPLETED',
+      }),
+    );
+  });
+
   it('a criação é a primeira linha da trilha, sem estado de antes', async () => {
     const { service, prisma } = harness();
 

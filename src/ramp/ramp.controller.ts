@@ -28,6 +28,8 @@ import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { RampWebhookEventsService } from './ramp-webhook-events.service';
+import type { RampStatus } from '@prisma/client';
+import { toLegacyRampStatus } from './ramp-status';
 import {
   CreateBankAccountDto,
   CreateBlockchainWalletDto,
@@ -415,7 +417,7 @@ export class RampController {
     @CurrentUser() user: { id: string },
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.rampService.getOfframp(id, ownerId);
+    return legacyStatus(await this.rampService.getOfframp(id, ownerId));
   }
 
   @Post('ramp/offramp/:id/sync')
@@ -430,7 +432,9 @@ export class RampController {
     @CurrentUser() user: { id: string },
   ) {
     const ownerId = await this.assertOwner(user.id, userId);
-    return this.rampService.syncOfframpFromBlindPay(id, ownerId);
+    return legacyStatus(
+      await this.rampService.syncOfframpFromBlindPay(id, ownerId),
+    );
   }
 
   /**
@@ -581,4 +585,11 @@ export class RampController {
       throw new UnauthorizedException('Invalid webhook signature');
     }
   }
+}
+
+/** O app das lojas não conhece "expirado": nas rotas de hoje, vira falha. */
+function legacyStatus<T extends { status: RampStatus }>(
+  row: T | null,
+): T | null {
+  return row ? { ...row, status: toLegacyRampStatus(row.status) } : row;
 }

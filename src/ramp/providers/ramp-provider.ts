@@ -6,6 +6,7 @@ import type {
 } from '../ramp-rail-validation';
 import type { BlindPayPayerRules } from '../../blindpay/dto/blindpay.dto';
 import type { RampProvider } from '../ramp-capabilities.service';
+import type { RampFailureCode } from '../ramp-status';
 
 /**
  * Cotação normalizada, igual para qualquer provedor. Valores em unidades
@@ -28,12 +29,16 @@ export interface ProviderQuote {
 export interface ProviderDepositState {
   status: RampStatus;
   instructions: PaymentInstructions | null;
+  /** Na consulta, quando falhou ou foi estornado. */
+  failureCode?: RampFailureCode | null;
 }
 
 export interface ProviderWithdrawalState {
   status: RampStatus;
   /** Previsão de chegada, como o provedor manda (ex.: "30 min"). */
   estimatedArrival: string | null;
+  /** Quando falhou ou foi estornado. */
+  failureCode?: RampFailureCode | null;
 }
 
 /**

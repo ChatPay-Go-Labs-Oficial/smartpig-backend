@@ -5,6 +5,7 @@ import {
   isFinalRampStatus,
   mapPayinStatus,
   mapPayoutStatus,
+  toLegacyRampStatus,
   toNeutralStatus,
   withdrawalFailureCode,
 } from './ramp-status';
@@ -18,6 +19,7 @@ const {
   COMPLETED,
   FAILED,
   REFUNDED,
+  EXPIRED,
 } = RampStatus;
 
 describe('ramp-status', () => {
@@ -56,6 +58,7 @@ describe('ramp-status', () => {
     expect(isFinalRampStatus(RampStatus.REFUNDED)).toBe(true);
     expect(isFinalRampStatus(RampStatus.COMPLETED)).toBe(true);
     expect(isFinalRampStatus(RampStatus.FAILED)).toBe(true);
+    expect(isFinalRampStatus(RampStatus.EXPIRED)).toBe(true);
     expect(isFinalRampStatus(RampStatus.PROCESSING)).toBe(false);
     expect(isFinalRampStatus(RampStatus.AWAITING_PAYMENT)).toBe(false);
   });
@@ -68,6 +71,7 @@ describe('ramp-status', () => {
     [RampStatus.COMPLETED, 'completed'],
     [RampStatus.FAILED, 'failed'],
     [RampStatus.REFUNDED, 'refunded'],
+    [RampStatus.EXPIRED, 'expired'],
   ])('toNeutralStatus %s → %s', (status, expected) => {
     expect(toNeutralStatus(status)).toBe(expected);
   });
@@ -88,20 +92,42 @@ describe('ramp-status', () => {
       [PROCESSING, REFUNDED, true],
       [PROCESSING, AWAITING_PAYMENT, false],
       [ON_HOLD, DELEGATION_NEEDED, false],
-      // Final não muda; a falha pode virar estorno.
+      // Final não muda; a falha pode virar estorno ou, quando o dinheiro
+      // chega depois (Argentina), concluída.
       [COMPLETED, PROCESSING, false],
       [COMPLETED, FAILED, false],
       [COMPLETED, REFUNDED, false],
       [FAILED, PROCESSING, false],
-      [FAILED, COMPLETED, false],
+      [FAILED, ON_HOLD, false],
+      [FAILED, COMPLETED, true],
       [FAILED, REFUNDED, true],
       [REFUNDED, FAILED, false],
+      [REFUNDED, COMPLETED, false],
+      // Só expira o que ainda não andou.
+      [DELEGATION_NEEDED, EXPIRED, true],
+      [PENDING, EXPIRED, true],
+      [PROCESSING, EXPIRED, false],
+      [ON_HOLD, EXPIRED, false],
+      [COMPLETED, EXPIRED, false],
+      [FAILED, EXPIRED, false],
+      // O expirado segue o provedor se a assinatura chegou junto com o prazo,
+      // mas não volta a esperar assinatura.
+      [EXPIRED, PROCESSING, true],
+      [EXPIRED, COMPLETED, true],
+      [EXPIRED, DELEGATION_NEEDED, false],
+      [EXPIRED, PENDING, false],
       // Mesmo estado não é mudança.
       [PROCESSING, PROCESSING, false],
       [COMPLETED, COMPLETED, false],
     ])('%s → %s: %s', (from, to, expected) => {
       expect(canTransitionRamp(from, to)).toBe(expected);
     });
+  });
+
+  it('nas rotas de hoje, expirado aparece como falha', () => {
+    expect(toLegacyRampStatus(EXPIRED)).toBe(FAILED);
+    expect(toLegacyRampStatus(ON_HOLD)).toBe(ON_HOLD);
+    expect(toLegacyRampStatus(DELEGATION_NEEDED)).toBe(DELEGATION_NEEDED);
   });
 
   describe('motivo da falha', () => {

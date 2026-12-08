@@ -1,5 +1,10 @@
 import { HttpException, ServiceUnavailableException } from '@nestjs/common';
-import { Prisma, RampDirection, RampStatus } from '@prisma/client';
+import {
+  Prisma,
+  RampDirection,
+  RampEventSource,
+  RampStatus,
+} from '@prisma/client';
 import { RampOrdersService, toMinor } from './ramp-orders.service';
 
 const D = (v: number | string) => new Prisma.Decimal(v);
@@ -91,6 +96,7 @@ function createHarness() {
     onrampTransaction: {
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn(),
+      update: jest.fn(),
       create: jest.fn(({ data }) =>
         Promise.resolve({
           id: 'dep_1',
@@ -105,6 +111,7 @@ function createHarness() {
     offrampTransaction: {
       findUnique: jest.fn().mockResolvedValue(null),
       findFirst: jest.fn(),
+      update: jest.fn(),
       create: jest.fn(({ data }) =>
         Promise.resolve({
           id: 'saq_1',
@@ -120,7 +127,15 @@ function createHarness() {
   (prisma as any).$transaction = jest.fn((cb: (tx: unknown) => unknown) =>
     cb(prisma),
   );
-  const transitions = { recordCreated: jest.fn().mockResolvedValue({}) };
+  const transitions = {
+    recordCreated: jest.fn().mockResolvedValue({}),
+    deposit: jest.fn((txn, change) =>
+      Promise.resolve({ ...txn, status: change.status }),
+    ),
+    withdrawal: jest.fn((txn, change) =>
+      Promise.resolve({ ...txn, status: change.status }),
+    ),
+  };
   const capabilities = {
     assertAvailable: jest.fn().mockResolvedValue(ROUTE),
   };
@@ -137,6 +152,7 @@ function createHarness() {
     createDeposit: jest.fn(),
     quoteWithdrawal: jest.fn(),
     prepareWithdrawal: jest.fn(),
+    getDeposit: jest.fn(),
     getWithdrawal: jest.fn(),
     trustlineXdrIfMissing: jest.fn(),
     translateError: jest.fn((err: unknown) => err),
@@ -727,6 +743,161 @@ describe('RampOrdersService', () => {
         signedDelegationHash: 'ASSINADO',
       });
       expect(withdrawal.status).toBe('processing');
+    });
+
+    it.each([
+      [
+        'assinar',
+        (s: RampOrdersService) => s.signWithdrawal('u1', 'saq_1', 'X'),
+      ],
+      ['renovar', (s: RampOrdersService) => s.refreshWithdrawal('u1', 'saq_1')],
+    ])('%s depois do prazo é recusado antes do provedor', async (_, act) => {
+      const { service, prisma, ramp } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.EXPIRED,
+      });
+
+      const { status, body } = await bodyOf(act(service));
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('RAMP_WITHDRAWAL_EXPIRED');
+      expect(ramp.submitOfframp).not.toHaveBeenCalled();
+      expect(ramp.refreshOfframpDelegation).not.toHaveBeenCalled();
+    });
+
+    it('expirado aparece como "expired", sem assinatura nem motivo', async () => {
+      const { service, prisma } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.EXPIRED,
+        blindpayPayoutId: null,
+        fiatCurrency: 'MXN',
+        amountBrl: D(35000),
+        amountUsdc: D(20000000),
+        unsignedDelegationXdr: 'X',
+        failureCode: null,
+        createdAt: new Date(),
+        completedAt: new Date(),
+      });
+
+      const withdrawal = await service.getWithdrawal('u1', 'saq_1');
+
+      expect(withdrawal).toMatchObject({
+        status: 'expired',
+        signing: null,
+        failure: null,
+      });
+    });
+  });
+
+  describe('conciliação', () => {
+    const DEPOSIT = {
+      id: 'dep_1',
+      provider: 'blindpay',
+      status: RampStatus.AWAITING_PAYMENT,
+      blindpayPayinId: 'pi_1',
+      fiatCurrency: 'MXN',
+      paymentInstructions: null,
+    };
+    const WITHDRAWAL = {
+      id: 'saq_1',
+      provider: 'blindpay',
+      status: RampStatus.PROCESSING,
+      blindpayPayoutId: 'po_1',
+      fiatCurrency: 'MXN',
+    };
+
+    it('depósito: aplica o que o provedor diz, com a origem e o motivo', async () => {
+      const { service, provider, transitions, prisma } = createHarness();
+      provider.getDeposit.mockResolvedValue({
+        status: RampStatus.FAILED,
+        instructions: null,
+        failureCode: 'PAYMENT_NOT_RECEIVED',
+      });
+
+      const after = await service.reconcileDeposit(DEPOSIT as any);
+
+      expect(provider.getDeposit).toHaveBeenCalledWith({
+        rail: expect.objectContaining({ country: 'MX' }),
+        depositRef: 'pi_1',
+      });
+      expect(transitions.deposit).toHaveBeenCalledWith(DEPOSIT, {
+        status: RampStatus.FAILED,
+        source: RampEventSource.RECONCILIATION,
+        failureCode: 'PAYMENT_NOT_RECEIVED',
+      });
+      expect(prisma.onrampTransaction.update).not.toHaveBeenCalled();
+      expect(after.status).toBe(RampStatus.FAILED);
+    });
+
+    it('depósito: completa a instrução de pagamento que chegou atrasada', async () => {
+      const { service, provider, prisma } = createHarness();
+      const instructions = { method: 'spei', clabe: '0123' };
+      provider.getDeposit.mockResolvedValue({
+        status: RampStatus.AWAITING_PAYMENT,
+        instructions,
+        failureCode: null,
+      });
+
+      await service.reconcileDeposit(DEPOSIT as any);
+
+      expect(prisma.onrampTransaction.update).toHaveBeenCalledWith({
+        where: { id: 'dep_1' },
+        data: { paymentInstructions: instructions },
+      });
+    });
+
+    it('depósito sem id no provedor não consulta', async () => {
+      const { service, provider, transitions } = createHarness();
+
+      await service.reconcileDeposit({
+        ...DEPOSIT,
+        blindpayPayinId: null,
+      } as any);
+
+      expect(provider.getDeposit).not.toHaveBeenCalled();
+      expect(transitions.deposit).not.toHaveBeenCalled();
+    });
+
+    it('saque: aplica o estorno com o motivo', async () => {
+      const { service, provider, transitions } = createHarness();
+      provider.getWithdrawal.mockResolvedValue({
+        status: RampStatus.REFUNDED,
+        estimatedArrival: null,
+        failureCode: 'BANK_TRANSFER_FAILED',
+      });
+
+      await service.reconcileWithdrawal(WITHDRAWAL as any);
+
+      expect(provider.getWithdrawal).toHaveBeenCalledWith({
+        withdrawalRef: 'po_1',
+      });
+      expect(transitions.withdrawal).toHaveBeenCalledWith(WITHDRAWAL, {
+        status: RampStatus.REFUNDED,
+        source: RampEventSource.RECONCILIATION,
+        failureCode: 'BANK_TRANSFER_FAILED',
+      });
+    });
+
+    it('saque sem assinatura: expira pela regra, sem consultar o provedor', async () => {
+      const { service, provider, transitions } = createHarness();
+      const unsigned = {
+        ...WITHDRAWAL,
+        status: RampStatus.DELEGATION_NEEDED,
+        blindpayPayoutId: null,
+      };
+
+      const after = await service.expireWithdrawal(unsigned as any);
+
+      expect(transitions.withdrawal).toHaveBeenCalledWith(unsigned, {
+        status: RampStatus.EXPIRED,
+        source: RampEventSource.RECONCILIATION,
+      });
+      expect(provider.getWithdrawal).not.toHaveBeenCalled();
+      expect(after.status).toBe(RampStatus.EXPIRED);
     });
   });
 });

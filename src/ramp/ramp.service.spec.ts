@@ -392,6 +392,24 @@ describe('RampService', () => {
         ),
       ).toBe(true);
     });
+
+    it('saque expirado aparece como falha para o app das lojas', async () => {
+      mockPrisma.onrampTransaction.findMany.mockResolvedValue([]);
+      mockPrisma.offrampTransaction.findMany.mockResolvedValue([
+        {
+          id: 'of_exp',
+          amountBrl: new Prisma.Decimal(5000),
+          amountUsdc: new Prisma.Decimal(10000000),
+          status: RampStatus.EXPIRED,
+          completedAt: new Date('2026-10-16T13:00:00.000Z'),
+          createdAt: new Date('2026-10-15T13:00:00.000Z'),
+        },
+      ]);
+
+      const [row] = await service.listTransactions('u1');
+
+      expect(row.status).toBe(RampStatus.FAILED);
+    });
   });
 
   // ─── Off-ramp ─────────────────────────────────────────────────────────────────

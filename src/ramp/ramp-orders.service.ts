@@ -11,6 +11,7 @@ import {
   BlindPayKycStatus,
   Prisma,
   RampDirection,
+  RampEventSource,
   RampStatus,
   type BlindPayReceiver,
   type OfframpTransaction,
@@ -28,6 +29,7 @@ import { RampTransitionsService } from './ramp-transitions.service';
 import type { RampProviderAdapter } from './providers/ramp-provider';
 import {
   buildPayerRules,
+  findRailForRowCurrency,
   getRampRail,
   railError,
   railForBankAccountType,
@@ -386,6 +388,7 @@ export class RampOrdersService {
     signedXdr: string,
   ): Promise<RampOrderResponse> {
     const txn = await this.ownWithdrawal(userId, id);
+    this.assertNotExpiredWithdrawal(txn);
     const provider = this.providerFor(txn.provider);
     const updated = await this.call(provider, () =>
       this.ramp.submitOfframp(id, userId, {
@@ -402,6 +405,7 @@ export class RampOrdersService {
     id: string,
   ): Promise<RampOrderResponse> {
     const txn = await this.ownWithdrawal(userId, id);
+    this.assertNotExpiredWithdrawal(txn);
     const provider = this.providerFor(txn.provider);
     await this.call(provider, () =>
       this.ramp.refreshOfframpDelegation(id, userId),
@@ -431,6 +435,64 @@ export class RampOrdersService {
       }
     }
     return this.toWithdrawalResponse(txn, null, estimatedArrival);
+  }
+
+  // ─── Conciliação ──────────────────────────────────────────────────────────
+
+  /**
+   * Confere com o provedor o depósito que não terminou e aplica pela mesma
+   * regra dos avisos. Completa a instrução de pagamento que chegou atrasada.
+   */
+  async reconcileDeposit(txn: OnrampTransaction): Promise<OnrampTransaction> {
+    const rail = findRailForRowCurrency(txn);
+    if (!txn.blindpayPayinId || !rail) return txn;
+    const provider = this.providerFor(txn.provider);
+    const state = await provider.getDeposit({
+      rail,
+      depositRef: txn.blindpayPayinId,
+    });
+    if (
+      txn.paymentInstructions == null &&
+      state.instructions &&
+      !isFinalRampStatus(state.status)
+    ) {
+      await this.prisma.onrampTransaction.update({
+        where: { id: txn.id },
+        data: { paymentInstructions: state.instructions },
+      });
+    }
+    return this.transitions.deposit(txn, {
+      status: state.status,
+      source: RampEventSource.RECONCILIATION,
+      failureCode: state.failureCode,
+    });
+  }
+
+  /** Confere com o provedor o saque que já saiu da carteira. */
+  async reconcileWithdrawal(
+    txn: OfframpTransaction,
+  ): Promise<OfframpTransaction> {
+    if (!txn.blindpayPayoutId) return txn;
+    const provider = this.providerFor(txn.provider);
+    const state = await provider.getWithdrawal({
+      withdrawalRef: txn.blindpayPayoutId,
+    });
+    return this.transitions.withdrawal(txn, {
+      status: state.status,
+      source: RampEventSource.RECONCILIATION,
+      failureCode: state.failureCode,
+    });
+  }
+
+  /**
+   * Saque que ninguém assinou no prazo. Nada saiu da carteira e nada existe
+   * no provedor; a regra não deixa expirar o que já foi enviado.
+   */
+  expireWithdrawal(txn: OfframpTransaction): Promise<OfframpTransaction> {
+    return this.transitions.withdrawal(txn, {
+      status: RampStatus.EXPIRED,
+      source: RampEventSource.RECONCILIATION,
+    });
   }
 
   // ─── Regras ───────────────────────────────────────────────────────────────
@@ -638,6 +700,17 @@ export class RampOrdersService {
     });
     if (!txn) throw this.orderNotFound();
     return txn;
+  }
+
+  /** Assinar ou renovar depois do prazo: a pessoa começa um saque novo. */
+  private assertNotExpiredWithdrawal(txn: OfframpTransaction): void {
+    if (txn.status === RampStatus.EXPIRED) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'RAMP_WITHDRAWAL_EXPIRED',
+        message: 'Este saque expirou. Faça um novo.',
+      });
+    }
   }
 
   private orderNotFound(): NotFoundException {

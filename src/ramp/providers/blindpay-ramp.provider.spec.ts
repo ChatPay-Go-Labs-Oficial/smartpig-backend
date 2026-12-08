@@ -124,6 +124,47 @@ describe('BlindPayRampProvider', () => {
     ).resolves.toEqual({
       status: RampStatus.REFUNDED,
       estimatedArrival: '30 min',
+      failureCode: 'PROVIDER_FAILED',
+    });
+  });
+
+  it('saque recusado pelo banco devolve o motivo; em andamento, sem motivo', async () => {
+    const { provider, blindpay } = createHarness();
+    blindpay.getPayout.mockResolvedValueOnce({
+      status: 'failed',
+      tracking_payment: { provider_status: 'failed' },
+    });
+    blindpay.getPayout.mockResolvedValueOnce({ status: 'processing' });
+
+    await expect(
+      provider.getWithdrawal({ withdrawalRef: 'po_1' }),
+    ).resolves.toMatchObject({
+      status: RampStatus.FAILED,
+      failureCode: 'BANK_TRANSFER_FAILED',
+    });
+    await expect(
+      provider.getWithdrawal({ withdrawalRef: 'po_1' }),
+    ).resolves.toMatchObject({
+      status: RampStatus.PROCESSING,
+      failureCode: null,
+    });
+  });
+
+  it('depósito sem pagamento que falhou devolve o motivo', async () => {
+    const { provider, blindpay } = createHarness();
+    blindpay.getPayin.mockResolvedValue({
+      status: 'failed',
+      tracking_payment: { step: 'on_hold' },
+    });
+
+    await expect(
+      provider.getDeposit({
+        rail: { payinMethod: 'spei' } as any,
+        depositRef: 'pi_1',
+      }),
+    ).resolves.toMatchObject({
+      status: RampStatus.FAILED,
+      failureCode: 'PAYMENT_NOT_RECEIVED',
     });
   });
 
