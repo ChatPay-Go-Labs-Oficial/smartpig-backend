@@ -12,6 +12,7 @@ import {
 import { Prisma, RampDirection, RampStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
+import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 
 const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
 // Rota liberada por padrão; os testes de rota desligada trocam por um erro.
@@ -87,6 +88,9 @@ const mockConfig = {
 
 const mockStellarService = {
   buildSponsoredFeeBumpXdr: jest.fn(),
+  // Carteira ainda sem a linha de confiança, como no primeiro saque.
+  hasTrustlineToCode: jest.fn().mockResolvedValue(false),
+  getUsdcIssuer: jest.fn().mockReturnValue('GUSDCISSUER'),
 };
 
 describe('RampService', () => {
@@ -98,6 +102,7 @@ describe('RampService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RampService,
+        BlindPayRampProvider,
         { provide: BlindPayService, useValue: mockBlindPayService },
         { provide: StellarService, useValue: mockStellarService },
         { provide: PrismaService, useValue: mockPrisma },
@@ -426,6 +431,33 @@ describe('RampService', () => {
       expect(result.unsignedDelegationXdr).toBe('AAAA...delegation_xdr');
       expect(result.status).toBe(RampStatus.DELEGATION_NEEDED);
     });
+
+    it('só pede a linha de confiança quando a carteira ainda não tem', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
+      mockPrisma.blindPayBankAccount.findFirst.mockResolvedValue({
+        id: 'ba1',
+        blindpayBankAccountId: 'bp_ba1',
+      });
+      mockBlindPayService.createPayoutQuote.mockResolvedValue({
+        id: 'qu_1',
+        receiver_amount: 50000,
+      });
+      mockBlindPayService.prepareStellarDelegation.mockResolvedValue({
+        transaction_hash: 'AAAA...delegation_xdr',
+      });
+      mockPrisma.offrampTransaction.create.mockResolvedValue({ id: 'of1' });
+      mockStellarService.hasTrustlineToCode.mockResolvedValueOnce(true);
+
+      const result = await service.createOfframp({
+        userId: 'u1',
+        bankAccountId: 'ba1',
+        senderWalletAddress: 'GABC',
+        amountUsdc: 1000000,
+      });
+
+      expect(mockBlindPayService.createAssetTrustline).not.toHaveBeenCalled();
+      expect(result.trustlineXdr).toBeUndefined();
+    });
   });
 
   describe('rota de rampa desligada', () => {
@@ -696,6 +728,26 @@ describe('RampService', () => {
       expect(mockNotifications.notify).not.toHaveBeenCalled();
     });
 
+    it('processing ainda no aguardo do pagamento fica esperando pagamento', async () => {
+      mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'or1',
+        userId: 'u1',
+        status: RampStatus.AWAITING_PAYMENT,
+        paymentInstructions: { method: 'spei', clabe: '646180000000000000' },
+      });
+      mockPrisma.onrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayinWebhook('pi_1', 'processing', 'on_hold');
+
+      expect(mockPrisma.onrampTransaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: RampStatus.AWAITING_PAYMENT,
+          }),
+        }),
+      );
+    });
+
     it('refunded vira ONRAMP_FAILED', async () => {
       mockPrisma.onrampTransaction.findUnique.mockResolvedValue({
         id: 'or1',
@@ -813,6 +865,33 @@ describe('RampService', () => {
       expect(mockPrisma.offrampTransaction.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ status: RampStatus.FAILED }),
+        }),
+      );
+    });
+
+    it('estornado vira REFUNDED, fecha o saque e avisa a falha', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.PROCESSING,
+        amountUsdc: new Prisma.Decimal('10000000'),
+      });
+      mockPrisma.offrampTransaction.update.mockResolvedValue({});
+
+      await service.handlePayoutWebhook('po_1', 'refunded');
+
+      expect(mockPrisma.offrampTransaction.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: RampStatus.REFUNDED,
+            completedAt: expect.any(Date),
+          }),
+        }),
+      );
+      expect(mockNotifications.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'OFFRAMP_FAILED',
+          dedupeKey: 'offramp:of1:FAILED',
         }),
       );
     });

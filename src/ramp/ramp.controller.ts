@@ -472,9 +472,14 @@ export class RampController {
 
     const event = body['webhook_event'] as string | undefined;
     if (event?.startsWith('payin.')) {
+      const trackingPayment = body['tracking_payment'] as
+        | { step?: string | null }
+        | null
+        | undefined;
       await this.rampService.handlePayinWebhook(
         body['id'] as string,
         body['status'] as string,
+        trackingPayment?.step,
       );
     } else if (event?.startsWith('payout.')) {
       await this.rampService.handlePayoutWebhook(

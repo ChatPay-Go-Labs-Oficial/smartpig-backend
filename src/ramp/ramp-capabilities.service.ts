@@ -128,13 +128,14 @@ export class RampCapabilitiesService {
   /**
    * Barra cotação e criação de depósito ou saque numa rota desligada, ou
    * restrita sem a conta na lista. O que já foi criado segue até o fim.
+   * Devolve a configuração da rota, com os limites.
    */
   async assertAvailable(
     userId: string,
     country: string,
     direction: RampDirection,
     provider: RampProvider = 'blindpay',
-  ): Promise<void> {
+  ): Promise<RampRouteConfig> {
     const config = await this.prisma.rampRouteConfig.findUnique({
       where: {
         country_direction_provider: { country, direction, provider },
@@ -150,6 +151,7 @@ export class RampCapabilitiesService {
             : 'Saque indisponível para esta conta neste país.',
       });
     }
+    return config as RampRouteConfig;
   }
 
   // ─── Admin ────────────────────────────────────────────────────────────────

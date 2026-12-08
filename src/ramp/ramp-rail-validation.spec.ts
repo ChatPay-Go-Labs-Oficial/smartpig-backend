@@ -11,6 +11,7 @@ import {
   detailsWithBeneficiary,
   extractPaymentInstructions,
   getRampRail,
+  isValidCuit,
   railForBankAccountType,
   resolveFiatAmount,
   resolveKycType,
@@ -635,6 +636,40 @@ describe('ramp-rail-validation', () => {
       ).toMatchObject({
         code: 'PAYER_RULES_INVALID',
         fields: { 'transfersPayer.allowedTaxId': expect.any(String) },
+      });
+    });
+
+    it.each([
+      ['20123456786', true],
+      ['20-12345678-6', true],
+      ['20123456787', false],
+      ['30500010912', true],
+      ['30500010913', false],
+    ])('isValidCuit %s → %s', (cuit, ok) => {
+      expect(isValidCuit(cuit)).toBe(ok);
+    });
+
+    it('CUIT com dígito verificador errado → INVALID antes do provedor', () => {
+      expect(
+        errorOf(() =>
+          buildPayerRules(AR, {
+            transfersPayer: { allowedTaxId: '20-12345678-7' },
+          }),
+        ),
+      ).toMatchObject({
+        code: 'PAYER_RULES_INVALID',
+        fields: { 'transfersPayer.allowedTaxId': expect.any(String) },
+      });
+    });
+
+    it('banco PSE fora do formato → INVALID antes do provedor', () => {
+      expect(
+        errorOf(() =>
+          buildPayerRules(CO, { psePayer: { ...PSE_PAYER, bankCode: 'abc' } }),
+        ),
+      ).toMatchObject({
+        code: 'PAYER_RULES_INVALID',
+        fields: { 'psePayer.bankCode': expect.any(String) },
       });
     });
 

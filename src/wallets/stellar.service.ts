@@ -180,6 +180,36 @@ export class StellarService {
   }
 
   /**
+   * A conta já confia numa moeda com este código (e deste emissor, quando
+   * informado)? Serve à rampa, cuja moeda na rede de teste (USDB da BlindPay)
+   * não está no registry. Sem conta na rede, a resposta é não.
+   */
+  async hasTrustlineToCode(
+    stellarAddress: string,
+    code: string,
+    issuer?: string,
+  ): Promise<boolean> {
+    let account: Horizon.AccountResponse;
+    try {
+      account = await this.server.loadAccount(stellarAddress);
+    } catch {
+      return false;
+    }
+    return account.balances.some(
+      (balance) =>
+        balance.asset_type !== 'native' &&
+        'asset_code' in balance &&
+        balance.asset_code === code &&
+        (!issuer || balance.asset_issuer === issuer),
+    );
+  }
+
+  /** Emissor do USDC configurado para a rede atual. */
+  getUsdcIssuer(): string {
+    return this.usdcAsset.getIssuer();
+  }
+
+  /**
    * Builds a **sponsored** trustline XDR, pre-signed by the Treasury.
    *
    * `buildUsdcTrustlineXdr` cannot be used for a PigFi wallet: it builds on the

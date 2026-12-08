@@ -320,11 +320,22 @@ export interface CreatePayoutStellarParams {
   signed_transaction?: string;
 }
 
+/**
+ * Etapa de acompanhamento da BlindPay. No depósito, `tracking_payment` fica
+ * `on_hold` até o dinheiro chegar; no saque, traz a previsão de chegada.
+ */
+export interface BlindPayTrackingStep {
+  step?: string | null;
+  status?: string | null;
+  estimated_time_of_arrival?: string | null;
+}
+
 export interface BlindPayPayout {
   id: string;
-  status: 'processing' | 'on_hold' | 'failed' | 'completed';
+  status: 'processing' | 'on_hold' | 'failed' | 'refunded' | 'completed';
   quote_id: string;
   sender_wallet_address: string;
+  tracking_payment?: BlindPayTrackingStep | null;
   created_at: string;
 }
 
@@ -395,6 +406,7 @@ export interface BlindPayPayin {
     transfers_instruction?: { account?: string | null; type?: string | null };
     pse_instruction?: { payment_link?: string | null };
   } | null;
+  tracking_payment?: BlindPayTrackingStep | null;
   created_at: string;
 }
 

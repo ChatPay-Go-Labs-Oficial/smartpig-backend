@@ -1,0 +1,673 @@
+import { HttpException, ServiceUnavailableException } from '@nestjs/common';
+import { Prisma, RampDirection, RampStatus } from '@prisma/client';
+import { RampOrdersService, toMinor } from './ramp-orders.service';
+
+const D = (v: number | string) => new Prisma.Decimal(v);
+
+const ROUTE = {
+  id: 'cfg',
+  country: 'MX',
+  direction: RampDirection.DEPOSIT,
+  provider: 'blindpay',
+  availability: 'ENABLED',
+  allowedUserIds: [],
+  minUsd: D(10),
+  maxUsd: D(10000),
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
+
+function receiver(country: string, extra: Record<string, unknown> = {}) {
+  return {
+    id: 'r1',
+    userId: 'u1',
+    country,
+    kycStatus: 'APPROVED',
+    name: 'Ana Pérez',
+    taxId: '20123456786',
+    blindpayReceiverId: 'bp_r1',
+    blockchainWallets: [
+      { id: 'w1', blindpayWalletId: 'bw_1', address: 'GWALLET' },
+    ],
+    ...extra,
+  };
+}
+
+const PROVIDER_QUOTE = {
+  quoteRef: 'qu_provedor',
+  fiatMinor: 20000,
+  usdCents: 1050,
+  commercialRate: 18.2,
+  appliedRate: 19.047619,
+  providerFeeUsdCents: 50,
+  partnerFeeUsdCents: 52,
+  expiresAt: new Date(Date.now() + 5 * 60_000),
+};
+
+function storedQuote(extra: Record<string, unknown> = {}) {
+  return {
+    id: 'rq_1',
+    userId: 'u1',
+    direction: RampDirection.DEPOSIT,
+    provider: 'blindpay',
+    country: 'MX',
+    providerQuoteId: 'qu_provedor',
+    blockchainWalletId: 'w1',
+    bankAccountId: null,
+    fiatCurrency: 'MXN',
+    fiatAmount: D(20000),
+    usdAmount: D(1050),
+    commercialRate: D('18.2'),
+    appliedRate: D('19.047619'),
+    providerFeeUsd: D(50),
+    partnerFeeUsd: D(52),
+    expiresAt: new Date(Date.now() + 5 * 60_000),
+    createdAt: new Date(),
+    ...extra,
+  };
+}
+
+function createHarness() {
+  const prisma = {
+    blindPayReceiver: { findUnique: jest.fn() },
+    blindPayBankAccount: { findFirst: jest.fn() },
+    user: { findUnique: jest.fn() },
+    rampQuote: {
+      create: jest.fn(({ data }) =>
+        Promise.resolve(
+          storedQuote({
+            ...data,
+            fiatAmount: D(data.fiatAmount),
+            usdAmount: D(data.usdAmount),
+            commercialRate: D(data.commercialRate),
+            appliedRate: D(data.appliedRate),
+            providerFeeUsd: D(data.providerFeeUsd),
+            partnerFeeUsd: D(data.partnerFeeUsd),
+          }),
+        ),
+      ),
+      findFirst: jest.fn(),
+    },
+    onrampTransaction: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn(),
+      create: jest.fn(({ data }) =>
+        Promise.resolve({
+          id: 'dep_1',
+          createdAt: new Date(),
+          completedAt: null,
+          ...data,
+          amountBrl: D(data.amountBrl),
+          amountUsdc: D(data.amountUsdc),
+        }),
+      ),
+    },
+    offrampTransaction: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn(),
+      create: jest.fn(({ data }) =>
+        Promise.resolve({
+          id: 'saq_1',
+          createdAt: new Date(),
+          completedAt: null,
+          blindpayPayoutId: null,
+          ...data,
+        }),
+      ),
+    },
+  };
+  const capabilities = {
+    assertAvailable: jest.fn().mockResolvedValue(ROUTE),
+  };
+  const ramp = {
+    syncOnrampFromBlindPay: jest.fn(),
+    syncOfframpFromBlindPay: jest.fn(),
+    submitOfframp: jest.fn(),
+    refreshOfframpDelegation: jest.fn(),
+  };
+  const blindpay = { getReceiver: jest.fn() };
+  const provider = {
+    id: 'blindpay',
+    quoteDeposit: jest.fn().mockResolvedValue(PROVIDER_QUOTE),
+    createDeposit: jest.fn(),
+    quoteWithdrawal: jest.fn(),
+    prepareWithdrawal: jest.fn(),
+    getWithdrawal: jest.fn(),
+    trustlineXdrIfMissing: jest.fn(),
+    translateError: jest.fn((err: unknown) => err),
+  };
+  const service = new RampOrdersService(
+    prisma as any,
+    capabilities as any,
+    ramp as any,
+    blindpay as any,
+    provider as any,
+  );
+  return { service, prisma, capabilities, ramp, blindpay, provider };
+}
+
+async function bodyOf(promise: Promise<unknown>) {
+  const err = await promise.then(
+    () => {
+      throw new Error('esperava erro');
+    },
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(HttpException);
+  return {
+    status: (err as HttpException).getStatus(),
+    body: (err as HttpException).getResponse() as Record<string, unknown>,
+  };
+}
+
+describe('RampOrdersService', () => {
+  it.each([
+    ['200', 20000],
+    ['200.5', 20050],
+    ['200.05', 20005],
+    ['0.99', 99],
+  ])('toMinor %s → %s', (value, minor) => {
+    expect(toMinor(value)).toBe(minor);
+  });
+
+  describe('cotação de depósito', () => {
+    it('sem cadastro aprovado, recusa antes de cotar', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(
+        receiver('MX', { kycStatus: 'PENDING' }),
+      );
+
+      const { status, body } = await bodyOf(
+        service.quoteDeposit('u1', { amount: '200' }),
+      );
+
+      expect(status).toBe(403);
+      expect(body.code).toBe('RAMP_KYC_REQUIRED');
+      expect(provider.quoteDeposit).not.toHaveBeenCalled();
+    });
+
+    it('guarda a cotação e responde em unidades inteiras, sem id do provedor', async () => {
+      const { service, prisma, provider, capabilities } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      const quote = await service.quoteDeposit('u1', { amount: '200' });
+
+      expect(capabilities.assertAvailable).toHaveBeenCalledWith(
+        'u1',
+        'MX',
+        RampDirection.DEPOSIT,
+        'blindpay',
+      );
+      expect(provider.quoteDeposit).toHaveBeenCalledWith({
+        rail: expect.objectContaining({ country: 'MX' }),
+        walletRef: 'bw_1',
+        amount: { kind: 'fiat', amount: 20000 },
+        payerRules: undefined,
+      });
+      expect(prisma.rampQuote.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'u1',
+          providerQuoteId: 'qu_provedor',
+          fiatAmount: 20000,
+          usdAmount: 1050,
+        }),
+      });
+      expect(quote).toMatchObject({
+        id: 'rq_1',
+        direction: 'deposit',
+        country: 'MX',
+        method: 'spei',
+        fiatCurrency: 'MXN',
+        fiatAmount: '200.00',
+        usdAmount: '10.50',
+        exchangeRate: { commercial: '18.2', applied: '19.047619' },
+        fees: { providerUsd: '0.50', pigfiUsd: '0.52' },
+        // (US$ 10 líquidos + US$ 0,50 do provedor) × 19,047619, em peso inteiro.
+        limits: {
+          minUsd: '10.00',
+          maxUsd: '10000.00',
+          minFiat: '200.00',
+          maxFiat: '190485.00',
+        },
+      });
+      expect(JSON.stringify(quote)).not.toContain('qu_provedor');
+      expect(JSON.stringify(quote)).not.toContain('bw_1');
+    });
+
+    it('valor em dólar vira alvo líquido em centavos', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      await service.quoteDeposit('u1', { amountUsd: '10.50' });
+
+      expect(provider.quoteDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: { kind: 'usd', amount: 1050 } }),
+      );
+    });
+
+    it('valor zero não vai ao provedor', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      const { body } = await bodyOf(
+        service.quoteDeposit('u1', { amount: '0.00' }),
+      );
+
+      expect(body).toMatchObject({
+        code: 'AMOUNT_REQUIRED',
+        fields: { amount: expect.any(String) },
+      });
+      expect(provider.quoteDeposit).not.toHaveBeenCalled();
+    });
+
+    it('recusa os dois valores juntos', async () => {
+      const { service, prisma } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      const { body } = await bodyOf(
+        service.quoteDeposit('u1', { amount: '200', amountUsd: '10' }),
+      );
+
+      expect(body.code).toBe('AMOUNT_AMBIGUOUS');
+    });
+
+    it('abaixo do mínimo da rota não guarda a cotação', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.quoteDeposit.mockResolvedValue({
+        ...PROVIDER_QUOTE,
+        usdCents: 907,
+      });
+
+      const { body } = await bodyOf(
+        service.quoteDeposit('u1', { amount: '200' }),
+      );
+
+      expect(body).toMatchObject({
+        code: 'RAMP_AMOUNT_BELOW_MIN',
+        details: { minUsd: '10.00', maxUsd: '10000.00' },
+      });
+      expect(prisma.rampQuote.create).not.toHaveBeenCalled();
+    });
+
+    it('Argentina: o pagador é o CUIT do próprio cadastro', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('AR'));
+
+      await service.quoteDeposit('u1', { amount: '15000' });
+
+      expect(provider.quoteDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payerRules: { transfers_allowed_tax_id: '20-12345678-6' },
+        }),
+      );
+    });
+
+    it('Colômbia: nome, documento e e-mail do cadastro; telefone e banco do app', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(
+        receiver('CO', { taxId: '1234567890', name: 'Andrés Rojas' }),
+      );
+      prisma.user.findUnique.mockResolvedValue({ email: 'andres@example.com' });
+
+      await service.quoteDeposit('u1', {
+        amount: '50000',
+        payerPhone: '+573001234567',
+        payerBankCode: '1007',
+      });
+
+      expect(provider.quoteDeposit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payerRules: {
+            pse_full_name: 'Andrés Rojas',
+            pse_document_type: 'CC',
+            pse_document_number: '1234567890',
+            pse_email: 'andres@example.com',
+            pse_phone: '+573001234567',
+            pse_bank_code: '1007',
+          },
+        }),
+      );
+    });
+
+    it('Colômbia sem telefone aponta o campo da rota nova', async () => {
+      const { service, prisma } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(
+        receiver('CO', { taxId: '1234567890' }),
+      );
+      prisma.user.findUnique.mockResolvedValue({ email: 'andres@example.com' });
+
+      const { body } = await bodyOf(
+        service.quoteDeposit('u1', {
+          amount: '50000',
+          payerBankCode: '1007',
+        }),
+      );
+
+      expect(body.code).toBe('PAYER_RULES_INVALID');
+      expect(body.fields).toHaveProperty('payerPhone');
+    });
+
+    it('México recusa dados de pagador', async () => {
+      const { service, prisma } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+
+      const { body } = await bodyOf(
+        service.quoteDeposit('u1', { amount: '200', payerPhone: '+52' }),
+      );
+
+      expect(body.code).toBe('PAYER_RULES_MISMATCH');
+    });
+
+    it('falha do provedor sai traduzida', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      const original = new Error('upstream');
+      const translated = new ServiceUnavailableException({
+        code: 'RAMP_PROVIDER_UNAVAILABLE',
+      });
+      provider.quoteDeposit.mockRejectedValue(original);
+      provider.translateError.mockReturnValue(translated);
+
+      await expect(service.quoteDeposit('u1', { amount: '200' })).rejects.toBe(
+        translated,
+      );
+      expect(provider.translateError).toHaveBeenCalledWith(original);
+    });
+  });
+
+  describe('criação do depósito', () => {
+    it('cotação de outra conta ou inexistente → não encontrada', async () => {
+      const { service, prisma } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(null);
+
+      const { status, body } = await bodyOf(
+        service.createDeposit('u1', 'rq_x'),
+      );
+
+      expect(status).toBe(404);
+      expect(body.code).toBe('RAMP_QUOTE_NOT_FOUND');
+      expect(prisma.rampQuote.findFirst).toHaveBeenCalledWith({
+        where: { id: 'rq_x', userId: 'u1', direction: RampDirection.DEPOSIT },
+      });
+    });
+
+    it('cotação vencida → pede uma nova', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({ expiresAt: new Date(Date.now() - 1000) }),
+      );
+
+      const { body } = await bodyOf(service.createDeposit('u1', 'rq_1'));
+
+      expect(body.code).toBe('RAMP_QUOTE_EXPIRED');
+      expect(provider.createDeposit).not.toHaveBeenCalled();
+    });
+
+    it('repetir com a mesma cotação devolve o mesmo depósito', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.onrampTransaction.findUnique.mockResolvedValue({
+        id: 'dep_1',
+        status: RampStatus.AWAITING_PAYMENT,
+        fiatCurrency: 'MXN',
+        amountBrl: D(20000),
+        amountUsdc: D(1050),
+        paymentInstructions: { method: 'spei', clabe: '646180000000000000' },
+        createdAt: new Date(),
+        completedAt: null,
+      });
+
+      const deposit = await service.createDeposit('u1', 'rq_1');
+
+      expect(deposit.id).toBe('dep_1');
+      expect(provider.createDeposit).not.toHaveBeenCalled();
+    });
+
+    it('cria esperando pagamento, com as instruções e sem id do provedor', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.createDeposit.mockResolvedValue({
+        depositRef: 'pi_provedor',
+        status: RampStatus.PROCESSING,
+        instructions: { method: 'spei', clabe: '646180000000000000' },
+        pixCode: null,
+      });
+
+      const deposit = await service.createDeposit('u1', 'rq_1');
+
+      expect(prisma.onrampTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          blindpayPayinId: 'pi_provedor',
+          status: RampStatus.AWAITING_PAYMENT,
+          rampQuoteId: 'rq_1',
+          provider: 'blindpay',
+        }),
+      });
+      expect(deposit).toMatchObject({
+        id: 'dep_1',
+        direction: 'deposit',
+        status: 'awaiting_payment',
+        country: 'MX',
+        method: 'spei',
+        fiatAmount: '200.00',
+        usdAmount: '10.50',
+        paymentInstructions: { method: 'spei', clabe: '646180000000000000' },
+        failure: null,
+      });
+      expect(JSON.stringify(deposit)).not.toContain('pi_provedor');
+      expect(JSON.stringify(deposit)).not.toContain('qu_provedor');
+    });
+  });
+
+  it('dois toques juntos no confirmar devolvem o mesmo depósito', async () => {
+    const { service, prisma, provider } = createHarness();
+    prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+    prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+    provider.createDeposit.mockResolvedValue({
+      depositRef: 'pi_2',
+      status: RampStatus.PROCESSING,
+      instructions: null,
+      pixCode: null,
+    });
+    const first = {
+      id: 'dep_1',
+      status: RampStatus.AWAITING_PAYMENT,
+      fiatCurrency: 'MXN',
+      amountBrl: D(20000),
+      amountUsdc: D(1050),
+      paymentInstructions: null,
+      createdAt: new Date(),
+      completedAt: null,
+    };
+    // Antes da criação não havia; depois do conflito, há o do outro toque.
+    prisma.onrampTransaction.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(first);
+    prisma.onrampTransaction.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('unique', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+
+    const deposit = await service.createDeposit('u1', 'rq_1');
+
+    expect(deposit.id).toBe('dep_1');
+  });
+
+  describe('situação do depósito', () => {
+    it('confere no provedor enquanto não fechou', async () => {
+      const { service, prisma, ramp } = createHarness();
+      const open = {
+        id: 'dep_1',
+        status: RampStatus.AWAITING_PAYMENT,
+        blindpayPayinId: 'pi_1',
+        fiatCurrency: 'MXN',
+        amountBrl: D(20000),
+        amountUsdc: D(1050),
+        paymentInstructions: null,
+        createdAt: new Date(),
+        completedAt: null,
+      };
+      prisma.onrampTransaction.findFirst.mockResolvedValue(open);
+      ramp.syncOnrampFromBlindPay.mockResolvedValue({
+        ...open,
+        status: RampStatus.FAILED,
+        completedAt: new Date(),
+      });
+
+      const deposit = await service.getDeposit('u1', 'dep_1');
+
+      expect(ramp.syncOnrampFromBlindPay).toHaveBeenCalledWith('dep_1', 'u1');
+      expect(deposit.status).toBe('failed');
+      expect(deposit.failure).toEqual({ code: 'UNKNOWN' });
+    });
+
+    it('de outra conta → não encontrado', async () => {
+      const { service, prisma } = createHarness();
+      prisma.onrampTransaction.findFirst.mockResolvedValue(null);
+
+      const { status } = await bodyOf(service.getDeposit('u1', 'dep_x'));
+
+      expect(status).toBe(404);
+    });
+  });
+
+  describe('saque', () => {
+    const BANK = {
+      id: 'ba1',
+      type: 'spei_bitso',
+      blindpayBankAccountId: 'bp_ba1',
+    };
+
+    it('acima do máximo recusa antes de chamar o provedor', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue(BANK);
+
+      const { body } = await bodyOf(
+        service.quoteWithdrawal('u1', { amountUsd: '10000.01' }),
+      );
+
+      expect(body.code).toBe('RAMP_AMOUNT_ABOVE_MAX');
+      expect(provider.quoteWithdrawal).not.toHaveBeenCalled();
+    });
+
+    it('sem conta para receber → pede a conta', async () => {
+      const { service, prisma } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue(null);
+
+      const { body } = await bodyOf(
+        service.quoteWithdrawal('u1', { amountUsd: '20' }),
+      );
+
+      expect(body.code).toBe('RAMP_BANK_ACCOUNT_MISSING');
+    });
+
+    it('cria esperando assinatura, com a autorização e a linha de confiança', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({
+          direction: RampDirection.WITHDRAW,
+          bankAccountId: 'ba1',
+          blockchainWalletId: null,
+          usdAmount: D(2000),
+          fiatAmount: D(35000),
+        }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue(BANK);
+      provider.prepareWithdrawal.mockResolvedValue({
+        delegationXdr: 'DELEGACAO',
+        trustlineXdr: 'TRUSTLINE',
+      });
+
+      const withdrawal = await service.createWithdrawal('u1', 'rq_1');
+
+      expect(provider.prepareWithdrawal).toHaveBeenCalledWith({
+        quoteRef: 'qu_provedor',
+        senderAddress: 'GWALLET',
+      });
+      const data = prisma.offrampTransaction.create.mock.calls[0][0].data;
+      // Milionésimos de dólar, como no saque de hoje: US$ 20.
+      expect(data.amountUsdc.toString()).toBe('20000000');
+      expect(data.status).toBe(RampStatus.DELEGATION_NEEDED);
+      expect(withdrawal).toMatchObject({
+        direction: 'withdrawal',
+        status: 'awaiting_signature',
+        usdAmount: '20.00',
+        fiatAmount: '350.00',
+        signing: { delegationXdr: 'DELEGACAO', trustlineXdr: 'TRUSTLINE' },
+      });
+    });
+
+    it('situação traz a previsão de chegada e sincroniza quando mudou', async () => {
+      const { service, prisma, provider, ramp } = createHarness();
+      const open = {
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.PROCESSING,
+        blindpayPayoutId: 'po_1',
+        fiatCurrency: 'MXN',
+        amountBrl: D(35000),
+        amountUsdc: D(20000000),
+        unsignedDelegationXdr: 'X',
+        senderWalletAddress: 'GWALLET',
+        createdAt: new Date(),
+        completedAt: null,
+      };
+      prisma.offrampTransaction.findFirst.mockResolvedValue(open);
+      provider.getWithdrawal.mockResolvedValue({
+        status: RampStatus.REFUNDED,
+        estimatedArrival: '30 min',
+      });
+      ramp.syncOfframpFromBlindPay.mockResolvedValue({
+        ...open,
+        status: RampStatus.REFUNDED,
+      });
+
+      const withdrawal = await service.getWithdrawal('u1', 'saq_1');
+
+      expect(ramp.syncOfframpFromBlindPay).toHaveBeenCalledWith('saq_1', 'u1');
+      expect(withdrawal).toMatchObject({
+        status: 'refunded',
+        estimatedArrival: '30 min',
+        signing: null,
+      });
+    });
+
+    it('assinatura passa pelo envio de hoje, com o patrocínio da taxa', async () => {
+      const { service, prisma, ramp } = createHarness();
+      const txn = {
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.DELEGATION_NEEDED,
+        fiatCurrency: 'MXN',
+        amountBrl: D(35000),
+        amountUsdc: D(20000000),
+        createdAt: new Date(),
+        completedAt: null,
+      };
+      prisma.offrampTransaction.findFirst.mockResolvedValue(txn);
+      ramp.submitOfframp.mockResolvedValue({
+        ...txn,
+        status: RampStatus.PROCESSING,
+      });
+
+      const withdrawal = await service.signWithdrawal(
+        'u1',
+        'saq_1',
+        'ASSINADO',
+      );
+
+      expect(ramp.submitOfframp).toHaveBeenCalledWith('saq_1', 'u1', {
+        userId: 'u1',
+        signedDelegationHash: 'ASSINADO',
+      });
+      expect(withdrawal.status).toBe('processing');
+    });
+  });
+});

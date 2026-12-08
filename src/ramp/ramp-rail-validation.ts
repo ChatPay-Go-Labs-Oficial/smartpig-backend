@@ -602,6 +602,24 @@ export interface PayerRulesInput {
 /** CUIT/CUIL, com ou sem hífens. */
 const CUIT_REGEX = /^(\d{2})-?(\d{8})-?(\d)$/;
 
+const CUIT_WEIGHTS = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+
+/**
+ * Dígito verificador do CUIT/CUIL (módulo 11). A BlindPay confere o dígito e
+ * recusa o errado; conferir antes evita a ida e volta e dá o erro no campo.
+ */
+export function isValidCuit(value: string): boolean {
+  const digits = value.replace(/-/g, '');
+  if (!/^\d{11}$/.test(digits)) return false;
+  const sum = CUIT_WEIGHTS.reduce(
+    (acc, weight, i) => acc + weight * Number(digits[i]),
+    0,
+  );
+  const rest = 11 - (sum % 11);
+  const expected = rest === 11 ? 0 : rest === 10 ? 9 : rest;
+  return expected === Number(digits[10]);
+}
+
 /**
  * Telefone do pagador PSE. A doc da BlindPay fala em "+57 + 9 dígitos", mas
  * celular colombiano tem 10 — aceitamos os dois e deixamos a BlindPay decidir.
@@ -648,6 +666,12 @@ export function buildPayerRules(
         'transfersPayer.allowedTaxId': 'Use o CUIT/CUIL, ex.: 20-12345678-6.',
       });
     }
+    if (!isValidCuit(match[0])) {
+      throw railError('PAYER_RULES_INVALID', 'Revise os dados do pagador.', {
+        'transfersPayer.allowedTaxId':
+          'O dígito verificador do CUIT/CUIL não confere.',
+      });
+    }
     return { transfers_allowed_tax_id: `${match[1]}-${match[2]}-${match[3]}` };
   }
 
@@ -657,6 +681,12 @@ export function buildPayerRules(
   if (!PSE_PHONE_REGEX.test(phone)) {
     throw railError('PAYER_RULES_INVALID', 'Revise os dados do pagador.', {
       'psePayer.phone': 'Use o formato +57 seguido do número.',
+    });
+  }
+  // A cotação aceita sem banco, mas a criação do depósito recusa.
+  if (!/^\d+$/.test(payer.bankCode?.trim() ?? '')) {
+    throw railError('PAYER_RULES_INVALID', 'Revise os dados do pagador.', {
+      'psePayer.bankCode': 'Escolha o banco de quem paga.',
     });
   }
   return {

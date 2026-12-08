@@ -143,7 +143,7 @@ describe('RampCapabilitiesService', () => {
 
       await expect(
         service.assertAvailable('u1', 'MX', RampDirection.WITHDRAW),
-      ).resolves.toBeUndefined();
+      ).resolves.toMatchObject({ country: 'MX', minUsd: expect.anything() });
       expect(prisma.rampRouteConfig.findUnique).toHaveBeenCalledWith({
         where: {
           country_direction_provider: {

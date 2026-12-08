@@ -8,7 +8,6 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
 import { StellarService } from '../wallets/stellar.service';
-import { ConfigService } from '@nestjs/config';
 import {
   CreateBankAccountDto,
   CreateBlockchainWalletDto,
@@ -20,32 +19,28 @@ import {
   OnrampQuoteDto,
   SubmitOfframpDto,
 } from './dto/ramp.dto';
-import type {
-  BlindPayPayinQuote,
-  CreatePayinQuoteParams,
-} from '../blindpay/dto/blindpay.dto';
 import { Prisma, RampDirection, RampStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
-import { stellarNetwork } from './ramp-network';
+import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import {
+  isFinalRampStatus,
+  mapPayinStatus,
+  mapPayoutStatus,
+} from './ramp-status';
 import {
   assertEnhancedFields,
   assertIdDocAllowed,
   buildBankAccountParams,
-  buildPayerRules,
   buildReceiverParams,
   extractPaymentInstructions,
   findRailForRowCurrency,
   getRampRail,
   railForBankAccountType,
-  resolveFiatAmount,
   resolveKycType,
   rowCurrency,
-  type FiatAmountInput,
-  type PayerRulesInput,
   type PaymentInstructions,
 } from './ramp-rail-validation';
-import type { RampRail } from './ramp-rails';
 
 /**
  * Unidade do `amountUsdc` gravado em cada direção. O onramp guarda o
@@ -63,118 +58,10 @@ export class RampService {
     private readonly prisma: PrismaService,
     private readonly blindpay: BlindPayService,
     private readonly stellarService: StellarService,
-    private readonly config: ConfigService,
     private readonly notifications: NotificationsService,
     private readonly capabilities: RampCapabilitiesService,
+    private readonly provider: BlindPayRampProvider,
   ) {}
-
-  private get network(): 'stellar' | 'stellar_testnet' {
-    return stellarNetwork(this.config);
-  }
-
-  private get isTestnet(): boolean {
-    return this.network === 'stellar_testnet';
-  }
-
-  /** USDC on mainnet, USDB on dev/testnet (BlindPay doesn't support USDC in dev) */
-  private get rampToken(): 'USDC' | 'USDB' {
-    return this.config.get<string>(
-      'BLINDPAY_TOKEN',
-      this.network === 'stellar' ? 'USDC' : 'USDB',
-    ) as 'USDC' | 'USDB';
-  }
-
-  /**
-   * ID do partner fee configurado no painel da BlindPay — não hardcoded
-   * porque difere entre instâncias sandbox/produção. `null` (não passar o
-   * campo) faz a BlindPay cair no fee padrão da instância.
-   */
-  private get partnerFeeId(): string | null {
-    return this.config.get<string>('BLINDPAY_PARTNER_FEE_ID') ?? null;
-  }
-
-  /**
-   * `request_amount` no endpoint de cotação da BlindPay é em centavos
-   * ("1000 represents 10.00", por doc oficial da API) — mas todo o resto do
-   * sistema (DTOs, banco, app) representa USDC em micro-unidades
-   * (1 USDC = 1_000_000). Sem essa conversão na borda da chamada, um saque de
-   * $10.55 vira `request_amount: 10_550_000`, que a BlindPay lê como
-   * $105,500.00 e rejeita por estourar o limite.
-   */
-  private microUsdcToCents(amountUsdc: number): number {
-    return Math.round(amountUsdc / 10_000);
-  }
-
-  /**
-   * Payin quote com currency_type: 'receiver' trata request_amount como alvo
-   * BRUTO — a BlindPay desconta a taxa (percentual + flat) dele antes de
-   * creditar. Testado na sandbox: pedir 1000 (alvo de $10) devolveu
-   * receiver_amount 939 ($9.39 líquido). Como a fórmula exata da taxa não é
-   * exposta de forma estável pela API (o flat_fee de $0.10 observado não vem
-   * do cadastro do partner fee), reconsultamos a BlindPay com o alvo
-   * ajustado pelo shortfall em vez de tentar replicar o cálculo dela — mais
-   * confiável e sobrevive a mudanças na taxa sem precisar hardcodar nada.
-   */
-  private async quotePayinForTarget(
-    targetReceiverCents: number,
-    base: Omit<CreatePayinQuoteParams, 'request_amount' | 'currency_type'>,
-  ): Promise<BlindPayPayinQuote> {
-    let requestAmount = targetReceiverCents;
-    let quote = await this.blindpay.createPayinQuote({
-      ...base,
-      currency_type: 'receiver',
-      request_amount: requestAmount,
-    });
-    for (
-      let attempt = 0;
-      attempt < 3 && quote.receiver_amount < targetReceiverCents;
-      attempt++
-    ) {
-      requestAmount += targetReceiverCents - quote.receiver_amount;
-      quote = await this.blindpay.createPayinQuote({
-        ...base,
-        currency_type: 'receiver',
-        request_amount: requestAmount,
-      });
-    }
-    return quote;
-  }
-
-  /**
-   * Onramp aceita valor alvo em duas direções: amountFiat/amountBrl (quanto o
-   * usuário paga na moeda do rail) ou amountUsd (quanto ele quer RECEBER
-   * líquido em USDC, já compensando a taxa) — os chips de valor rápido do app
-   * usam amountUsd porque o mínimo da BlindPay ($10) é em dólar, e o usuário
-   * não tem como saber quanto digitar na moeda local pra bater nesse mínimo
-   * sem consultar o câmbio primeiro.
-   *
-   * Método de pagamento e payer_rules vêm do rail do receiver. payer_rules vai
-   * em toda tentativa de cotação e nunca é persistido.
-   */
-  private async createPayinQuoteForDto(
-    rail: RampRail,
-    dto: FiatAmountInput & PayerRulesInput,
-    base: Pick<
-      CreatePayinQuoteParams,
-      'blockchain_wallet_id' | 'token' | 'partner_fee_id'
-    >,
-  ): Promise<BlindPayPayinQuote> {
-    const amount = resolveFiatAmount(rail, dto);
-    const payerRules = buildPayerRules(rail, dto);
-    const params = {
-      ...base,
-      payment_method: rail.payinMethod,
-      ...(payerRules ? { payer_rules: payerRules } : {}),
-    };
-    if (amount.kind === 'usd') {
-      return this.quotePayinForTarget(amount.amount, params);
-    }
-    return this.blindpay.createPayinQuote({
-      ...params,
-      currency_type: 'sender',
-      request_amount: amount.amount,
-    });
-  }
 
   // ─── Receiver ──────────────────────────────────────────────────────────────
 
@@ -366,7 +253,7 @@ export class RampService {
       receiver.blindpayReceiverId,
       {
         name: dto.name ?? `Stellar wallet for ${receiver.name}`,
-        network: this.network,
+        network: this.provider.network,
         address: dto.stellarAddress,
       },
     );
@@ -378,7 +265,7 @@ export class RampService {
       data: {
         receiverId: receiver.id,
         blindpayWalletId: bpWallet.id,
-        network: this.network,
+        network: this.provider.network,
         address: dto.stellarAddress,
       },
     });
@@ -413,11 +300,11 @@ export class RampService {
     });
     if (!wallet) throw new NotFoundException('Blockchain wallet not found');
 
-    return this.createPayinQuoteForDto(getRampRail(receiver.country), dto, {
-      blockchain_wallet_id: wallet.blindpayWalletId,
-      token: this.rampToken,
-      partner_fee_id: this.partnerFeeId,
-    });
+    return this.provider.payinQuoteForDto(
+      getRampRail(receiver.country),
+      dto,
+      wallet.blindpayWalletId,
+    );
   }
 
   // ─── On-ramp: Create ───────────────────────────────────────────────────────
@@ -441,11 +328,11 @@ export class RampService {
     const rail = getRampRail(receiver.country);
 
     // Create quote
-    const quote = await this.createPayinQuoteForDto(rail, dto, {
-      blockchain_wallet_id: wallet.blindpayWalletId,
-      token: this.rampToken,
-      partner_fee_id: this.partnerFeeId,
-    });
+    const quote = await this.provider.payinQuoteForDto(
+      rail,
+      dto,
+      wallet.blindpayWalletId,
+    );
 
     // Create payin
     const payin = await this.blindpay.createPayinStellar({
@@ -460,15 +347,6 @@ export class RampService {
     if (!paymentInstructions) {
       this.logger.warn(
         `Payin ${payin.id} sem instrução de pagamento (${rail.payinMethod}) na criação`,
-      );
-    }
-
-    // TESTNET ONLY: simulate USDB delivery — BlindPay dev env never auto-completes
-    // tracking_complete for Stellar. Remove when going to mainnet.
-    if (this.isTestnet) {
-      await this.blindpay.mintUsdbStellar(
-        wallet.address,
-        String(quote.receiver_amount ?? 10),
       );
     }
 
@@ -594,13 +472,13 @@ export class RampService {
     }
 
     const payin = await this.blindpay.getPayin(txn.blindpayPayinId);
-    const status = this.mapPayinStatus(payin.status);
+    const status = mapPayinStatus(payin.status, payin.tracking_payment?.step);
 
     // SPEI/Transfers/PSE podem devolver a instrução só depois da criação.
     // Sem utilidade depois que o payin fechou, então só preenche enquanto
     // ainda dá para pagar.
     const rail = findRailForRowCurrency(txn);
-    if (txn.paymentInstructions == null && rail && !this.isFinal(status)) {
+    if (txn.paymentInstructions == null && rail && !isFinalRampStatus(status)) {
       const instructions = extractPaymentInstructions(rail.payinMethod, payin);
       if (instructions) {
         await this.prisma.onrampTransaction.update({
@@ -648,15 +526,11 @@ export class RampService {
       RampDirection.WITHDRAW,
     );
 
-    return this.blindpay.createPayoutQuote({
-      bank_account_id: bankAccount.blindpayBankAccountId,
-      currency_type: 'sender',
-      network: this.network,
-      token: this.rampToken,
-      request_amount: this.microUsdcToCents(dto.amountUsdc),
-      cover_fees: dto.coverFees ?? false,
-      partner_fee_id: this.partnerFeeId,
-    });
+    return this.provider.payoutQuote(
+      bankAccount.blindpayBankAccountId,
+      this.provider.microUsdcToCents(dto.amountUsdc),
+      dto.coverFees ?? false,
+    );
   }
 
   // ─── Off-ramp: Create ──────────────────────────────────────────────────────
@@ -682,19 +556,15 @@ export class RampService {
     const fiatCurrency = payoutRail.currency;
 
     // Create quote
-    const quote = await this.blindpay.createPayoutQuote({
-      bank_account_id: bankAccount.blindpayBankAccountId,
-      currency_type: 'sender',
-      network: this.network,
-      token: this.rampToken,
-      request_amount: this.microUsdcToCents(dto.amountUsdc),
-      cover_fees: dto.coverFees ?? false,
-      partner_fee_id: this.partnerFeeId,
-    });
+    const quote = await this.provider.payoutQuote(
+      bankAccount.blindpayBankAccountId,
+      this.provider.microUsdcToCents(dto.amountUsdc),
+      dto.coverFees ?? false,
+    );
 
     // Ensure the sender wallet has a USDB trustline before delegation.
     // Returns an unsigned XDR if the trustline is missing; null if already set up.
-    const trustlineXdr = await this.blindpay.createAssetTrustline(
+    const trustlineXdr = await this.provider.trustlineXdrIfMissing(
       dto.senderWalletAddress,
     );
 
@@ -754,14 +624,10 @@ export class RampService {
     if (!bankAccount) throw new NotFoundException('Bank account not found');
 
     // Create a fresh quote (the previous one may have expired)
-    const quote = await this.blindpay.createPayoutQuote({
-      bank_account_id: bankAccount.blindpayBankAccountId,
-      currency_type: 'sender',
-      network: this.network,
-      token: this.rampToken,
-      request_amount: this.microUsdcToCents(Number(txn.amountUsdc)),
-      partner_fee_id: this.partnerFeeId,
-    });
+    const quote = await this.provider.payoutQuote(
+      bankAccount.blindpayBankAccountId,
+      this.provider.microUsdcToCents(Number(txn.amountUsdc)),
+    );
 
     // Create a fresh Stellar delegation with the new quote
     const delegation = await this.blindpay.prepareStellarDelegation(
@@ -861,16 +727,14 @@ export class RampService {
     }
 
     const payout = await this.blindpay.getPayout(txn.blindpayPayoutId);
-    const status = this.mapPayoutStatus(payout.status);
+    const status = mapPayoutStatus(payout.status);
 
     if (status !== txn.status) {
       await this.prisma.offrampTransaction.update({
         where: { id: txn.id },
         data: {
           status,
-          completedAt: ['COMPLETED', 'FAILED'].includes(status)
-            ? new Date()
-            : undefined,
+          completedAt: isFinalRampStatus(status) ? new Date() : undefined,
         },
       });
       this.logger.log(`Offramp ${txn.id} synced: ${txn.status} → ${status}`);
@@ -882,7 +746,11 @@ export class RampService {
 
   // ─── Webhook ───────────────────────────────────────────────────────────────
 
-  async handlePayinWebhook(payinId: string, bpStatus: string) {
+  async handlePayinWebhook(
+    payinId: string,
+    bpStatus: string,
+    paymentStep?: string | null,
+  ) {
     const txn = await this.prisma.onrampTransaction.findUnique({
       where: { blindpayPayinId: payinId },
     });
@@ -891,7 +759,7 @@ export class RampService {
       return;
     }
 
-    const status = this.mapPayinStatus(bpStatus);
+    const status = mapPayinStatus(bpStatus, paymentStep);
     // SPEI/Transfers/PSE podem só devolver a instrução de pagamento depois da
     // criação — o webhook é a primeira chance de gravá-la sem depender de sync.
     const paymentInstructions = await this.webhookPaymentInstructions(
@@ -925,7 +793,9 @@ export class RampService {
     payinId: string,
     status: RampStatus,
   ): Promise<PaymentInstructions | null> {
-    if (txn.paymentInstructions != null || this.isFinal(status)) return null;
+    if (txn.paymentInstructions != null || isFinalRampStatus(status)) {
+      return null;
+    }
     const rail = findRailForRowCurrency(txn);
     if (!rail) return null;
     try {
@@ -949,14 +819,12 @@ export class RampService {
       return;
     }
 
-    const status = this.mapPayoutStatus(bpStatus);
+    const status = mapPayoutStatus(bpStatus);
     await this.prisma.offrampTransaction.update({
       where: { id: txn.id },
       data: {
         status,
-        completedAt: ['COMPLETED', 'FAILED'].includes(status)
-          ? new Date()
-          : undefined,
+        completedAt: isFinalRampStatus(status) ? new Date() : undefined,
       },
     });
     this.logger.log(`Offramp ${txn.id} updated to ${status}`);
@@ -997,41 +865,5 @@ export class RampService {
       data: { [`${kind}Id`]: txn.id },
       details: { amount: txn.amountUsdc?.div(scale), asset: 'USDC' },
     });
-  }
-
-  private isFinal(status: RampStatus): boolean {
-    return (
-      status === RampStatus.COMPLETED ||
-      status === RampStatus.FAILED ||
-      status === RampStatus.REFUNDED
-    );
-  }
-
-  private mapPayinStatus(bpStatus: string): RampStatus {
-    switch (bpStatus) {
-      case 'completed':
-        return RampStatus.COMPLETED;
-      case 'failed':
-        return RampStatus.FAILED;
-      case 'refunded':
-        return RampStatus.REFUNDED;
-      case 'on_hold':
-        return RampStatus.PROCESSING;
-      default:
-        return RampStatus.PROCESSING;
-    }
-  }
-
-  private mapPayoutStatus(bpStatus: string): RampStatus {
-    switch (bpStatus) {
-      case 'completed':
-        return RampStatus.COMPLETED;
-      case 'failed':
-        return RampStatus.FAILED;
-      case 'on_hold':
-        return RampStatus.PROCESSING;
-      default:
-        return RampStatus.PROCESSING;
-    }
   }
 }

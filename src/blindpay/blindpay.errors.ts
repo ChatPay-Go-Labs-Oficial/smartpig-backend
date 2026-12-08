@@ -18,6 +18,12 @@ export interface BlindPayErrorBody {
   message: string;
   /** Erros por campo, quando a BlindPay devolve `errors[]` estruturado. */
   fields?: Record<string, string>;
+  /**
+   * Código da própria BlindPay (ex.: `FEES_PARTNER_FEE_EXCEEDED`), para o
+   * backend traduzir. Não vai para o app: o filtro de erros só repassa
+   * `code`, `fields` e `details`.
+   */
+  upstreamCode?: string;
 }
 
 export class BlindPayUpstreamError extends HttpException {
@@ -129,6 +135,12 @@ export function mapBlindPayError(error: unknown): never {
       const { httpStatus, code } = classify(upstreamStatus);
       const message = extractMessage(data) ?? 'Erro na BlindPay';
       const fields = extractFields(data);
+      const upstreamCode =
+        data &&
+        typeof data === 'object' &&
+        typeof (data as Record<string, unknown>)['code'] === 'string'
+          ? ((data as Record<string, unknown>)['code'] as string)
+          : undefined;
 
       // O payload cru só vai para o log — a resposta ao cliente carrega a
       // mensagem já extraída, sem JSON.stringify de objeto desconhecido.
@@ -140,6 +152,7 @@ export function mapBlindPayError(error: unknown): never {
         code,
         message,
         fields,
+        ...(upstreamCode ? { upstreamCode } : {}),
       });
     }
 
