@@ -37,6 +37,7 @@ import {
 } from './etherfuse-kyc.service';
 import type { EtherfuseOrder } from '../etherfuse-api/etherfuse-api.types';
 import { RampTransitionsService } from './ramp-transitions.service';
+import { TrustlinesService } from '../wallets/trustlines.service';
 import { receiverWhere } from './kyc-receiver';
 import type {
   ProviderDepositState,
@@ -136,6 +137,7 @@ export class RampOrdersService {
     private readonly etherfuseProvider: EtherfuseRampProvider,
     private readonly etherfuseKyc: EtherfuseKycService,
     private readonly transitions: RampTransitionsService,
+    private readonly trustlines: TrustlinesService,
   ) {}
 
   // ─── Depósito ─────────────────────────────────────────────────────────────
@@ -221,6 +223,9 @@ export class RampOrdersService {
     }
 
     const etherfuse = await this.readyEtherfuse(provider, userId);
+    if (etherfuse) {
+      await this.assertReceivesUsdc(userId, etherfuse.walletAddress);
+    }
     const deposit = await this.call(provider, () =>
       provider.createDeposit({
         rail,
@@ -729,6 +734,48 @@ export class RampOrdersService {
     return provider.id === this.etherfuseProvider.id
       ? this.etherfuseKyc.readyAccount(userId)
       : Promise.resolve(null);
+  }
+
+  /**
+   * A Etherfuse paga em USDC na carteira registrada. Sem a moeda autorizada
+   * na carteira, o pagamento fica "a resgatar" e o depósito não fecha. Antes
+   * de criar o pedido, a pessoa autoriza a moeda, como no Swap: a resposta
+   * 409 `TRUSTLINE_REQUIRED` traz o pedido de autorização já patrocinado.
+   * Na rede principal a ativação da carteira já autoriza o USDC.
+   */
+  private async assertReceivesUsdc(
+    userId: string,
+    address: string | null,
+  ): Promise<void> {
+    const wallet = address
+      ? await this.prisma.walletAccount.findFirst({
+          where: { userId, stellarAddress: address, isActive: true },
+          select: { id: true },
+        })
+      : null;
+    if (!wallet) {
+      this.logger.warn(
+        `Carteira registrada na Etherfuse fora das carteiras da conta ${userId}`,
+      );
+      return;
+    }
+    const trustline = await this.trustlines.ensureTrustline({
+      userId,
+      walletAccountId: wallet.id,
+      assetSymbol: 'USDC',
+    });
+    if (!trustline.required) return;
+    throw new ConflictException({
+      statusCode: 409,
+      code: 'TRUSTLINE_REQUIRED',
+      message: 'A carteira precisa autorizar o USDC antes do depósito.',
+      details: {
+        walletAccountId: wallet.id,
+        assetSymbol: 'USDC',
+        assetId: trustline.assetId,
+        unsignedXdr: trustline.unsignedXdr,
+      },
+    });
   }
 
   /** O cliente na Etherfuse, para consultar o pedido. */

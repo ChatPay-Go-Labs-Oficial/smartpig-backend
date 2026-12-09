@@ -95,6 +95,7 @@ function createHarness() {
     blindPayReceiver: { findUnique: jest.fn() },
     blindPayBankAccount: { findFirst: jest.fn() },
     user: { findUnique: jest.fn() },
+    walletAccount: { findFirst: jest.fn() },
     rampQuote: {
       create: jest.fn(({ data }) =>
         Promise.resolve(
@@ -191,6 +192,14 @@ function createHarness() {
     readyAccount: jest.fn().mockResolvedValue(EF_ACCOUNT),
     findAccount: jest.fn().mockResolvedValue(EF_ACCOUNT),
   };
+  const trustlines = {
+    ensureTrustline: jest.fn().mockResolvedValue({
+      required: false,
+      assetId: 'USDC:GISSUER',
+      unsignedXdr: null,
+      expiresAt: null,
+    }),
+  };
   const service = new RampOrdersService(
     prisma as any,
     capabilities as any,
@@ -200,6 +209,7 @@ function createHarness() {
     etherfuse as any,
     etherfuseKyc as any,
     transitions as any,
+    trustlines as any,
   );
   return {
     service,
@@ -211,6 +221,7 @@ function createHarness() {
     etherfuse,
     etherfuseKyc,
     transitions,
+    trustlines,
   };
 }
 
@@ -1075,6 +1086,84 @@ describe('RampOrdersService', () => {
         ...SPEI,
         sourceClabeEnding: '0004',
       });
+    });
+
+    it('depósito da Etherfuse confere o USDC na carteira registrada', async () => {
+      const { service, prisma, etherfuse, trustlines } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({ provider: 'etherfuse', providerQuoteId: 'ord_1' }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.walletAccount.findFirst.mockResolvedValue({ id: 'wa_1' });
+      etherfuse.createDeposit.mockResolvedValue({
+        depositRef: 'ord_1',
+        pixCode: null,
+        status: RampStatus.AWAITING_PAYMENT,
+        instructions: SPEI,
+        failureCode: null,
+      });
+
+      await service.createDeposit('u1', 'rq_1');
+
+      expect(prisma.walletAccount.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId: 'u1', stellarAddress: 'GWALLET', isActive: true },
+        }),
+      );
+      expect(trustlines.ensureTrustline).toHaveBeenCalledWith({
+        userId: 'u1',
+        walletAccountId: 'wa_1',
+        assetSymbol: 'USDC',
+      });
+      expect(etherfuse.createDeposit).toHaveBeenCalled();
+    });
+
+    it('depósito da Etherfuse sem o USDC na carteira: 409 com o pedido de autorização, sem pedido', async () => {
+      const { service, prisma, etherfuse, trustlines } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({ provider: 'etherfuse', providerQuoteId: 'ord_1' }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      prisma.walletAccount.findFirst.mockResolvedValue({ id: 'wa_1' });
+      trustlines.ensureTrustline.mockResolvedValue({
+        required: true,
+        assetId: 'USDC:GISSUER',
+        unsignedXdr: 'XDR_PATROCINADO',
+        expiresAt: new Date(),
+      });
+
+      const { status, body } = await bodyOf(
+        service.createDeposit('u1', 'rq_1'),
+      );
+
+      expect(status).toBe(409);
+      expect(body).toMatchObject({
+        code: 'TRUSTLINE_REQUIRED',
+        details: {
+          walletAccountId: 'wa_1',
+          assetSymbol: 'USDC',
+          unsignedXdr: 'XDR_PATROCINADO',
+        },
+      });
+      expect(etherfuse.createDeposit).not.toHaveBeenCalled();
+      expect(prisma.onrampTransaction.create).not.toHaveBeenCalled();
+    });
+
+    it('depósito da BlindPay não confere a carteira', async () => {
+      const { service, prisma, provider, trustlines } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.createDeposit.mockResolvedValue({
+        depositRef: 'pi_1',
+        pixCode: null,
+        status: RampStatus.AWAITING_PAYMENT,
+        instructions: SPEI,
+        failureCode: null,
+      });
+
+      await service.createDeposit('u1', 'rq_1');
+
+      expect(trustlines.ensureTrustline).not.toHaveBeenCalled();
     });
 
     it('situação do depósito consulta a Etherfuse, não o caminho da BlindPay', async () => {
