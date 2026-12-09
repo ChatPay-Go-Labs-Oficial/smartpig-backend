@@ -403,6 +403,37 @@ describe('EtherfuseKycService', () => {
       });
     });
 
+    it('carteira registrada sem o aviso de pronta: relê e libera', async () => {
+      const { service, api } = createService({
+        account: {
+          status: 'approved',
+          taxId: 'HEGL900101AB6',
+          sent: { organization: 'x' },
+          walletAccountId: 'ef_wallet',
+          walletAddress: 'GWALLET',
+          walletAccountReady: false,
+          bankAccountId: 'ef_bank',
+          bankClabe: CLABE,
+          bankAccountReady: true,
+        },
+      });
+      api.getKyc.mockResolvedValue({ status: 'approved', requirements: [] });
+      api.getPaymentAccount.mockResolvedValue({
+        id: 'ef_wallet',
+        kind: 'wallet',
+        status: 'ready',
+        rails: {
+          stellar: { source: { status: 'ready' }, destination: null },
+        },
+      });
+
+      const ready = await service.readyAccount('u1');
+
+      expect(api.getPaymentAccount).toHaveBeenCalledWith('org_1', 'ef_wallet');
+      expect(api.registerPaymentAccount).not.toHaveBeenCalled();
+      expect(ready.walletAccountReady).toBe(true);
+    });
+
     it('aviso de conta marca a CLABE como pronta', async () => {
       const { service, row } = createService({
         account: { bankAccountId: 'ef_bank', bankAccountReady: false },

@@ -61,6 +61,9 @@ export function requirementsOf(
 const open = (r: EtherfuseRequirement) =>
   r.status === 'pending' || r.status === 'actionRequired';
 
+const settled = (r: EtherfuseRequirement) =>
+  r.status === 'satisfied' || r.status === 'awaitingReview';
+
 /**
  * O que mandar agora: o que a Etherfuse lista como pendente ou a corrigir e
  * ainda não foi mandado (um reenvio da pessoa apaga a marca do item). Logo
@@ -151,7 +154,11 @@ export function etherfuseSituation(
       rejection: { type: 'final', reason: 'blocked' },
     };
   }
-  if (toFix.length > 0 || account.needsWork) {
+  // Logo depois da tela da Etherfuse, ela ainda manda `needsWork` com o motivo
+  // antigo por alguns segundos, com tudo já satisfeito: é análise, não recusa.
+  const staleNeedsWork =
+    account.needsWork && requirements.length > 0 && requirements.every(settled);
+  if (toFix.length > 0 || (account.needsWork && !staleNeedsWork)) {
     const fixes = toFix
       .map((r) => fixOf(r.type))
       .filter((f): f is KycFix => f !== null);

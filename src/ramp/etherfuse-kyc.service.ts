@@ -416,6 +416,7 @@ export class EtherfuseKycService {
   /**
    * A carteira vai logo; a CLABE, depois da aprovação (a Etherfuse preenche o
    * titular pelo cadastro aprovado). Registrar de novo devolve a mesma conta.
+   * Conta registrada que ainda não ficou pronta é relida, sem depender do aviso.
    */
   private async registerAccounts(
     start: EtherfuseAccount,
@@ -446,6 +447,16 @@ export class EtherfuseKycService {
           walletAddress: wallet.address,
           walletAccountReady: isReady(registered, 'stellar'),
         },
+      });
+    } else if (account.walletAccountId && !account.walletAccountReady) {
+      // O aviso de conta pode não ter chegado: relê, como a CLABE.
+      const current = await this.etherfuse.getPaymentAccount(
+        account.organizationId,
+        account.walletAccountId,
+      );
+      account = await this.prisma.etherfuseAccount.update({
+        where: { id: account.id },
+        data: { walletAccountReady: isReady(current, 'stellar') },
       });
     }
 

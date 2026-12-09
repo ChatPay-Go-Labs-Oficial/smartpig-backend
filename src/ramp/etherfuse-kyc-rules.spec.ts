@@ -168,6 +168,39 @@ describe('etherfuseSituation', () => {
     ).toEqual({ type: 'redo' });
   });
 
+  it('pede trabalho com tudo satisfeito ou em revisão: em análise', () => {
+    for (const status of ['pending', 'denied']) {
+      expect(
+        etherfuseSituation(
+          account({
+            status,
+            needsWork: true,
+            requirements: [
+              req('personalData', 'satisfied'),
+              req('selfie', 'satisfied', true),
+              req('customerAgreement', 'awaitingReview', true),
+            ] as never,
+          }),
+        ),
+      ).toMatchObject({ status: 'in_review', canResubmit: false });
+    }
+  });
+
+  it('pede trabalho com algo ainda em aberto: rejected redo', () => {
+    expect(
+      etherfuseSituation(
+        account({
+          status: 'pending',
+          needsWork: true,
+          requirements: [
+            req('personalData', 'satisfied'),
+            req('selfie', 'pending', true),
+          ] as never,
+        }),
+      ).rejection,
+    ).toEqual({ type: 'redo' });
+  });
+
   it('recusado sem nada a corrigir: final', () => {
     expect(etherfuseSituation(account({ status: 'denied' }))).toMatchObject({
       status: 'rejected',
