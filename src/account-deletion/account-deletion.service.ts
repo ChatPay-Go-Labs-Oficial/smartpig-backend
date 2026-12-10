@@ -225,24 +225,36 @@ export class AccountDeletionService {
     userId: string,
     privyUserId: string,
   ): Promise<void> {
-    const receiver = await this.prisma.blindPayReceiver.findUnique({
-      where: { userId },
-      select: { blindpayReceiverId: true },
-    });
+    // Um cadastro por país, mais os antigos de cada reenvio (a BlindPay não
+    // corrige um cadastro recusado: o reenvio cria outro, e o anterior fica lá,
+    // com nome, número fiscal e fotos). O passo só conta como feito com todos
+    // apagados. Repetir é seguro: um já apagado conta como apagado.
+    const [receivers, attempts] = await Promise.all([
+      this.prisma.blindPayReceiver.findMany({
+        where: { userId },
+        select: { blindpayReceiverId: true },
+      }),
+      this.prisma.blindPayKycAttempt.findMany({
+        where: { receiver: { userId } },
+        select: { blindpayReceiverId: true },
+      }),
+    ]);
+    const customerIds = [
+      ...new Set([...receivers, ...attempts].map((r) => r.blindpayReceiverId)),
+    ];
 
-    let blindpayDeletedAt: Date | null = null;
-    if (receiver) {
+    let blindpayFailed = false;
+    for (const customerId of customerIds) {
       try {
-        await this.blindpay.deleteCustomer(receiver.blindpayReceiverId);
-        blindpayDeletedAt = new Date();
+        await this.blindpay.deleteCustomer(customerId);
       } catch (err) {
+        blindpayFailed = true;
         this.logger.warn(
           `BlindPay deletion failed for ${userId}, job will retry: ${(err as Error).message}`,
         );
       }
-    } else {
-      blindpayDeletedAt = new Date();
     }
+    const blindpayDeletedAt: Date | null = blindpayFailed ? null : new Date();
 
     let privyDeletedAt: Date | null = null;
     try {

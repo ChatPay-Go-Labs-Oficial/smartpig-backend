@@ -16,6 +16,7 @@ import {
   Transaction,
   Operation,
   BASE_FEE,
+  Memo,
 } from '@stellar/stellar-sdk';
 
 // 10 minutes for the user to sign and submit
@@ -24,6 +25,18 @@ export const TX_TIMEOUT_SECONDS = 600;
 const DEFAULT_FEE_BUMP_BASE_FEE = 500;
 const DEFAULT_FEE_BUMP_MULTIPLIER = 2;
 const MAX_FEE_BUMP_ATTEMPTS = 3;
+/** Folga depois do fim do prazo da transação para dar como não enviada. */
+const TIME_BOUNDS_MARGIN_MS = 60_000;
+
+/**
+ * O envio pode ter entrado na rede: ela não respondeu, ou respondeu com tempo
+ * esgotado, sem código de resultado. Mesmo status e texto de antes para quem
+ * já trata o erro; quem precisa distinguir confere a transação na rede.
+ */
+export class StellarSubmissionUncertainError extends BadRequestException {}
+
+/** Resultado de uma transação na rede; null se ela não está lá. */
+export type StellarTransactionOutcome = 'success' | 'failed' | null;
 
 @Injectable()
 export class StellarService {
@@ -177,6 +190,36 @@ export class StellarService {
         balance.asset_code === definition.code &&
         balance.asset_issuer === definition.issuer,
     );
+  }
+
+  /**
+   * A conta já confia numa moeda com este código (e deste emissor, quando
+   * informado)? Serve à rampa, cuja moeda na rede de teste (USDB da BlindPay)
+   * não está no registry. Sem conta na rede, a resposta é não.
+   */
+  async hasTrustlineToCode(
+    stellarAddress: string,
+    code: string,
+    issuer?: string,
+  ): Promise<boolean> {
+    let account: Horizon.AccountResponse;
+    try {
+      account = await this.server.loadAccount(stellarAddress);
+    } catch {
+      return false;
+    }
+    return account.balances.some(
+      (balance) =>
+        balance.asset_type !== 'native' &&
+        'asset_code' in balance &&
+        balance.asset_code === code &&
+        (!issuer || balance.asset_issuer === issuer),
+    );
+  }
+
+  /** Emissor do USDC configurado para a rede atual. */
+  getUsdcIssuer(): string {
+    return this.usdcAsset.getIssuer();
   }
 
   /**
@@ -343,6 +386,73 @@ export class StellarService {
     );
 
     return tx.toEnvelope().toXDR('base64');
+  }
+
+  /**
+   * Envio de USDC da carteira da pessoa para um endereço, com memo: o saque
+   * pela Etherfuse, que diz para onde mandar. Mesmo padrão do
+   * `buildPathPaymentXdr`: a tesouraria é a origem da transação, com taxa 0, e
+   * assina; a operação sai da carteira da pessoa, que assina no aparelho; o
+   * envio passa pelo `submitFeeBumpTransaction`, que confere a transação.
+   *
+   * O memo vem pronto (do provedor) ou como texto.
+   */
+  async buildUsdcPaymentXdr(params: {
+    userAddress: string;
+    destination: string;
+    amount: string;
+    memo?: Memo | string | null;
+  }): Promise<string> {
+    const { userAddress, destination, amount } = params;
+    const treasuryKeypair = this.loadTreasury();
+    const treasuryPublicKey = treasuryKeypair.publicKey();
+
+    let treasuryAccount: Horizon.AccountResponse;
+    try {
+      treasuryAccount = await this.server.loadAccount(treasuryPublicKey);
+    } catch {
+      throw new BadRequestException(
+        `Treasury account ${treasuryPublicKey} not found on the Stellar network. Ensure it is funded.`,
+      );
+    }
+
+    const memo =
+      params.memo == null
+        ? Memo.none()
+        : typeof params.memo === 'string'
+          ? Memo.text(params.memo)
+          : params.memo;
+
+    const tx = new TransactionBuilder(treasuryAccount, {
+      fee: '0',
+      networkPassphrase: this.networkPassphrase,
+      memo,
+    })
+      .addOperation(
+        Operation.payment({
+          source: userAddress,
+          destination,
+          asset: this.usdcAsset,
+          amount,
+        }),
+      )
+      .setTimeout(TX_TIMEOUT_SECONDS)
+      .build();
+
+    tx.sign(treasuryKeypair);
+    this.logger.log(`USDC payment XDR built for ${userAddress}: ${amount}`);
+    return tx.toEnvelope().toXDR('base64');
+  }
+
+  /** O memo de uma transação pronta (de um provedor), para usar o mesmo. */
+  memoOfXdr(xdr: string): Memo | null {
+    try {
+      const tx = TransactionBuilder.fromXDR(xdr, this.networkPassphrase);
+      const memo = 'memo' in tx ? tx.memo : null;
+      return memo && memo.type !== 'none' ? memo : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -778,11 +888,54 @@ export class StellarService {
         this.logger.error(
           `Failed to submit FeeBump: ${humanMessage} (raw: ${error.rawDetail})`,
         );
+        const status = getHorizonStatus(err);
+        const uncertain =
+          !error.transactionCode &&
+          error.operationCodes.length === 0 &&
+          (status === undefined || status >= 500);
+        if (uncertain) {
+          throw new StellarSubmissionUncertainError(
+            `Transaction failed: ${humanMessage}`,
+          );
+        }
         throw new BadRequestException(`Transaction failed: ${humanMessage}`);
       }
     }
 
     throw new BadRequestException('Transaction failed after fee retries');
+  }
+
+  /**
+   * Identidade da transação do usuário, conhecida antes do envio: a assinatura
+   * não muda o hash, e o envelope da tesouraria tem outro. A rede acha a
+   * transação por ele também.
+   */
+  transactionHash(xdr: string): string {
+    return Buffer.from(
+      new Transaction(xdr, this.networkPassphrase).hash(),
+    ).toString('hex');
+  }
+
+  /** A transação entrou na rede, e com que resultado. */
+  async transactionOutcome(hash: string): Promise<StellarTransactionOutcome> {
+    try {
+      const tx = await this.server.transactions().transaction(hash).call();
+      return tx.successful ? 'success' : 'failed';
+    } catch (err: unknown) {
+      if (getHorizonStatus(err) === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * O prazo da transação acabou (com uma folga): fora da rede a esta altura,
+   * ela não entra mais. Sem prazo, nunca acaba.
+   */
+  transactionExpired(xdr: string, now = Date.now()): boolean {
+    const maxTime = Number(
+      new Transaction(xdr, this.networkPassphrase).timeBounds?.maxTime ?? 0,
+    );
+    return maxTime > 0 && now > maxTime * 1000 + TIME_BOUNDS_MARGIN_MS;
   }
 
   private async getRecommendedFeeBumpBaseFee(): Promise<number> {
@@ -1002,6 +1155,16 @@ function parseStellarSubmissionError(err: unknown): {
     'Unknown error';
 
   return { response, transactionCode, operationCodes, rawDetail };
+}
+
+function getHorizonStatus(error: unknown): number | undefined {
+  if (axios.isAxiosError<unknown>(error)) return error.response?.status;
+  const response = getRecordProperty(
+    isRecord(error) ? error : undefined,
+    'response',
+  );
+  const status = response?.['status'];
+  return typeof status === 'number' ? status : undefined;
 }
 
 function getHorizonResponse(

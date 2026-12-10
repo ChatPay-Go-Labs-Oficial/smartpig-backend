@@ -10,6 +10,7 @@ import {
 } from '../notifications/expo-push.client';
 import {
   ANDROID_CHANNEL,
+  NOTIFICATION_ACTIONS,
   NOTIFICATION_CHANNEL,
   notificationUrl,
 } from '../notifications/notification-copy';
@@ -294,6 +295,7 @@ function buildMessage(
   url: string,
 ): ExpoPushMessage {
   const channel = NOTIFICATION_CHANNEL[row.type];
+  const categoryId = NOTIFICATION_ACTIONS[row.type];
   return {
     to: token,
     title: row.title,
@@ -305,6 +307,7 @@ function buildMessage(
       channel === ANDROID_CHANNEL.conta
         ? 'high'
         : 'default',
+    ...(categoryId ? { categoryId } : {}),
     data: {
       type: row.type,
       url,

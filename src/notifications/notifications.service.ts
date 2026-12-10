@@ -9,8 +9,10 @@ import { PrismaService } from '../infra/prisma/prisma.service';
 import {
   NOTIFICATION_CATEGORY,
   buildNotificationCopy,
+  type NotificationCopy,
   type NotificationDetails,
 } from './notification-copy';
+import { toPushLanguage, type PushLanguage } from './push-language';
 
 export interface NotificationPreferences {
   transactions: boolean;
@@ -36,6 +38,11 @@ export interface NotifyInput {
   data?: Prisma.InputJsonObject;
   /** Dados para o texto detalhado; usados só se o usuário ligou showDetails. */
   details?: NotificationDetails;
+  /**
+   * Texto por idioma (avisos do cadastro). O idioma é o do aparelho usado por
+   * último; sem ele, português. Quando vem, substitui o texto da tabela.
+   */
+  localized?: (language: PushLanguage) => NotificationCopy;
 }
 
 /**
@@ -70,10 +77,12 @@ export class NotificationsService {
       const prefs = toPreferences(user.notificationPrefs);
       const category = NOTIFICATION_CATEGORY[input.type];
       const enabled = prefs[category];
-      const copy = buildNotificationCopy(
-        input.type,
-        prefs.showDetails ? input.details : undefined,
-      );
+      const copy = input.localized
+        ? input.localized(await this.languageOf(input.userId))
+        : buildNotificationCopy(
+            input.type,
+            prefs.showDetails ? input.details : undefined,
+          );
 
       await this.prisma.notification.create({
         data: {
@@ -108,6 +117,19 @@ export class NotificationsService {
       );
       return false;
     }
+  }
+
+  /**
+   * Idioma do aparelho usado por último. O texto vai igual a todos os
+   * aparelhos da conta: com idiomas diferentes, vale o mais recente.
+   */
+  private async languageOf(userId: string): Promise<PushLanguage> {
+    const device = await this.prisma.pushDevice.findFirst({
+      where: { userId, disabledAt: null, language: { not: null } },
+      orderBy: { lastSeenAt: 'desc' },
+      select: { language: true },
+    });
+    return toPushLanguage(device?.language);
   }
 
   async getPreferences(userId: string): Promise<NotificationPreferences> {

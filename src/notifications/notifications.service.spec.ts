@@ -9,6 +9,7 @@ function createService() {
       findUnique: jest.fn(),
       upsert: jest.fn(),
     },
+    pushDevice: { findFirst: jest.fn().mockResolvedValue(null) },
   };
   const service = new NotificationsService(prisma as never);
   // O Logger do Nest escreve no stdout; aqui só interessa que foi chamado.
@@ -253,5 +254,71 @@ describe('NotificationsService preferences', () => {
       marketing: true,
       showDetails: false,
     });
+  });
+});
+
+describe('NotificationsService.notify com texto por idioma', () => {
+  const localized = jest.fn((language: string) =>
+    language === 'es'
+      ? { title: 'Registro aprobado', body: 'Ya puedes depositar y retirar.' }
+      : { title: 'Cadastro aprovado', body: 'Você já pode depositar e sacar.' },
+  );
+
+  beforeEach(() => localized.mockClear());
+
+  it('usa o idioma do aparelho visto por último', async () => {
+    const { service, prisma } = createService();
+    prisma.user.findUnique.mockResolvedValue(userWith(null));
+    prisma.pushDevice.findFirst.mockResolvedValue({ language: 'es' });
+
+    await service.notify({
+      userId: 'u1',
+      type: 'KYC_APPROVED',
+      dedupeKey: 'kyc:re_1:APPROVED',
+      localized,
+    });
+
+    expect(prisma.pushDevice.findFirst).toHaveBeenCalledWith({
+      where: { userId: 'u1', disabledAt: null, language: { not: null } },
+      orderBy: { lastSeenAt: 'desc' },
+      select: { language: true },
+    });
+    expect(localized).toHaveBeenCalledWith('es');
+    expect(prisma.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: 'Registro aprobado',
+        body: 'Ya puedes depositar y retirar.',
+      }),
+    });
+  });
+
+  it('sem idioma conhecido, português', async () => {
+    const { service, prisma } = createService();
+    prisma.user.findUnique.mockResolvedValue(userWith(null));
+
+    for (const device of [null, { language: 'fr' }]) {
+      prisma.pushDevice.findFirst.mockResolvedValueOnce(device);
+      await service.notify({
+        userId: 'u1',
+        type: 'KYC_APPROVED',
+        dedupeKey: 'kyc:re_1:APPROVED',
+        localized,
+      });
+    }
+
+    expect(localized.mock.calls).toEqual([['pt-BR'], ['pt-BR']]);
+  });
+
+  it('os outros avisos não consultam o idioma', async () => {
+    const { service, prisma } = createService();
+    prisma.user.findUnique.mockResolvedValue(userWith(null));
+
+    await service.notify({
+      userId: 'u1',
+      type: 'OFFRAMP_COMPLETED',
+      dedupeKey: 'offramp:o1:COMPLETED',
+    });
+
+    expect(prisma.pushDevice.findFirst).not.toHaveBeenCalled();
   });
 });

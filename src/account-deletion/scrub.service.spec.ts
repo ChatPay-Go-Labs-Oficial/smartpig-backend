@@ -13,6 +13,8 @@ function createService(
   options: {
     wallets?: { id: string; stellarAddress: string }[];
     receiverId?: string | null;
+    /** Um cadastro por país; no lugar de `receiverId`. */
+    receiverIds?: string[];
     customerId?: string | null;
     gifts?: { id: string; status: string }[];
     blockchainWallets?: { id: string }[];
@@ -21,6 +23,7 @@ function createService(
   const {
     wallets = [{ id: 'w1', stellarAddress: `G${'A'.repeat(55)}` }],
     receiverId = 'r1',
+    receiverIds = receiverId ? [receiverId] : [],
     customerId = 'c1',
     gifts = [],
     blockchainWallets = [{ id: 'bw1' }],
@@ -39,9 +42,7 @@ function createService(
       update: record('walletAccount', 'update'),
     },
     blindPayReceiver: {
-      findUnique: jest
-        .fn()
-        .mockResolvedValue(receiverId ? { id: receiverId } : null),
+      findMany: jest.fn().mockResolvedValue(receiverIds.map((id) => ({ id }))),
       update: record('blindPayReceiver', 'update'),
     },
     blindPayKycAttempt: {
@@ -71,6 +72,9 @@ function createService(
       updateMany: record('etherfuseBankAccount', 'updateMany'),
     },
     etherfuseOrder: { updateMany: record('etherfuseOrder', 'updateMany') },
+    etherfuseAccount: {
+      updateMany: record('etherfuseAccount', 'updateMany'),
+    },
     gift: {
       findMany: jest.fn().mockResolvedValue(gifts),
       update: record('gift', 'update'),
@@ -241,6 +245,25 @@ describe('ScrubService', () => {
       expect(dataOf(calls, 'blindPayBankAccount').pixKey).toBeNull();
     });
 
+    it('clears the stored bank details of non-Pix accounts', async () => {
+      const { service, calls } = createService();
+
+      await service.scrub(USER);
+
+      expect(dataOf(calls, 'blindPayBankAccount').details).toBe(Prisma.DbNull);
+    });
+
+    it('clears every cadastro, one per country', async () => {
+      const { service, tx } = createService({ receiverIds: ['r-br', 'r-mx'] });
+
+      await service.scrub(USER);
+
+      const ids = tx.blindPayReceiver.update.mock.calls.map(
+        ([args]) => (args as { where: { id: string } }).where.id,
+      );
+      expect(ids).toEqual(['r-br', 'r-mx']);
+    });
+
     it('skips blindpay entirely when the user never had a receiver', async () => {
       const { service, tx } = createService({ receiverId: null });
 
@@ -288,6 +311,19 @@ describe('ScrubService', () => {
       expect(offramp.signedDelegationHash).toBeNull();
     });
 
+    it('clears the payment instructions of the onramps, keeping currency', async () => {
+      const { service, calls } = createService();
+
+      await service.scrub(USER);
+
+      const onramp = dataOf(calls, 'onrampTransaction');
+      expect(onramp.paymentInstructions).toBe(Prisma.DbNull);
+      expect(onramp).not.toHaveProperty('fiatCurrency');
+      expect(dataOf(calls, 'offrampTransaction')).not.toHaveProperty(
+        'fiatCurrency',
+      );
+    });
+
     it('keeps the sender wallet address on the offramp, the counterparty of the operation', async () => {
       const { service, calls } = createService();
 
@@ -321,6 +357,37 @@ describe('ScrubService', () => {
 
       expect(tx.etherfuseBankAccount.updateMany).not.toHaveBeenCalled();
       expect(tx.etherfuseOrder.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cadastro da Etherfuse no México: apaga os dados, mantém o cliente e a situação', async () => {
+      const { service, tx, calls } = createService();
+
+      await service.scrub(USER);
+
+      expect(tx.etherfuseAccount.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: USER } }),
+      );
+      const account = dataOf(calls, 'etherfuseAccount');
+      for (const column of [
+        'taxId',
+        'occupationCode',
+        'occupationLabel',
+        'addressProofUrl',
+        'addressProofType',
+        'documentType',
+        'documentFrontUrl',
+        'documentBackUrl',
+        'rejectionReason',
+        'bankClabe',
+        'walletAddress',
+        'launchTicketHash',
+        'launchTicketExpiresAt',
+      ]) {
+        expect(account[column]).toBeNull();
+      }
+      expect(account.requirements).toBe(Prisma.DbNull);
+      expect(account).not.toHaveProperty('organizationId');
+      expect(account).not.toHaveProperty('status');
     });
   });
 

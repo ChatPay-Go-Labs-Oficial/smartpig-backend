@@ -92,7 +92,7 @@ export class UsernamesService {
       select: {
         name: true,
         deletedAt: true,
-        blindpayReceiver: { select: { name: true, kycStatus: true } },
+        blindpayReceivers: { select: { name: true, kycStatus: true } },
         etherfuseCustomer: { select: { kycStatus: true } },
         wallets: {
           where: { isActive: true },
@@ -105,9 +105,11 @@ export class UsernamesService {
     const wallet = user?.wallets[0];
     if (!user || user.deletedAt || !wallet) this.notFound();
 
-    const blindPayVerified = ['APPROVED', 'APPROVED_RFI'].includes(
-      user.blindpayReceiver?.kycStatus ?? '',
+    // Um cadastro por país: basta um aprovado.
+    const approvedReceiver = user.blindpayReceivers.find((receiver) =>
+      ['APPROVED', 'APPROVED_RFI'].includes(receiver.kycStatus),
     );
+    const blindPayVerified = !!approvedReceiver;
     const etherfuseVerified = user.etherfuseCustomer?.kycStatus === 'APPROVED';
     const verified = blindPayVerified || etherfuseVerified;
     const [usdc, eurc] = await Promise.all([
@@ -118,7 +120,9 @@ export class UsernamesService {
     return {
       username,
       displayName: verified
-        ? (user.blindpayReceiver?.name ?? user.name ?? 'Usuário PigFi')
+        ? ((approvedReceiver ?? user.blindpayReceivers[0])?.name ??
+          user.name ??
+          'Usuário PigFi')
         : 'Usuário PigFi',
       verified,
       stellarAddress: wallet.stellarAddress,

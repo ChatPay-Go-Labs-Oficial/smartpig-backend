@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { AdminAuditService } from '../admin-audit/admin-audit.service';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { DisclosureService } from './disclosure.service';
 import {
@@ -16,6 +17,18 @@ import type {
   UpdateVaultRegistryDto,
 } from './dto/update-vault-registry.dto';
 
+/** What an operator changes on a vault: the update's response and audit record. */
+const VAULT_SNAPSHOT = {
+  id: true,
+  name: true,
+  assetSymbol: true,
+  isActive: true,
+  depositsEnabled: true,
+  isCurated: true,
+  isFeatured: true,
+  displayOrder: true,
+} satisfies Prisma.VaultCatalogSelect;
+
 /**
  * Operator-side registry mutations: list, activate, curate, import, and publish
  * disclosures.
@@ -31,6 +44,7 @@ export class VaultRegistryAdminService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly disclosures: DisclosureService,
+    private readonly audit: AdminAuditService,
   ) {}
 
   /** Every row, including the inactive ones an operator still needs to see. */
@@ -82,7 +96,7 @@ export class VaultRegistryAdminService {
   async update(id: string, dto: UpdateVaultRegistryDto) {
     const existing = await this.prisma.vaultCatalog.findUnique({
       where: { id },
-      select: { id: true, isActive: true, assetSymbol: true },
+      select: VAULT_SNAPSHOT,
     });
     if (!existing) throw new VaultNotFoundError(id);
 
@@ -149,17 +163,10 @@ export class VaultRegistryAdminService {
     const updated = await this.prisma.vaultCatalog.update({
       where: { id },
       data,
-      select: {
-        id: true,
-        name: true,
-        assetSymbol: true,
-        isActive: true,
-        depositsEnabled: true,
-        isCurated: true,
-        isFeatured: true,
-        displayOrder: true,
-      },
+      select: VAULT_SNAPSHOT,
     });
+    // The before and after go to the admin action's audit record.
+    this.audit.recordChange(existing, updated);
 
     this.logger.log(
       `Vault ${id} updated: ${JSON.stringify({

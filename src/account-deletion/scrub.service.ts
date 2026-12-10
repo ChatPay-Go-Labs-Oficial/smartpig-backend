@@ -33,6 +33,7 @@ export class ScrubService {
       await this.scrubIntents(tx, userId);
       await this.scrubRamps(tx, userId);
       await this.scrubEtherfuse(tx, userId);
+      await this.scrubEtherfuseAccount(tx, userId);
       await this.scrubGifts(tx, userId);
       await this.scrubAuditLogs(tx, userId);
       await this.deleteDerived(tx, userId);
@@ -72,14 +73,24 @@ export class ScrubService {
     }
   }
 
-  /** The CPF lives here. It is the most sensitive column in the database. */
+  /**
+   * The CPF lives here. It is the most sensitive column in the database. One
+   * receiver per country: every one is scrubbed.
+   */
   private async scrubBlindPay(tx: Prisma.TransactionClient, userId: string) {
-    const receiver = await tx.blindPayReceiver.findUnique({
+    const receivers = await tx.blindPayReceiver.findMany({
       where: { userId },
       select: { id: true },
     });
-    if (!receiver) return;
+    for (const receiver of receivers) {
+      await this.scrubBlindPayReceiver(tx, receiver);
+    }
+  }
 
+  private async scrubBlindPayReceiver(
+    tx: Prisma.TransactionClient,
+    receiver: { id: string },
+  ) {
     await tx.blindPayReceiver.update({
       where: { id: receiver.id },
       data: {
@@ -98,7 +109,9 @@ export class ScrubService {
 
     await tx.blindPayBankAccount.updateMany({
       where: { receiverId: receiver.id },
-      data: { pixKey: null },
+      // `details` guarda os dados bancários dos rails não-Pix (CLABE, CVU,
+      // documento...) — mesmo tratamento da chave Pix.
+      data: { pixKey: null, details: Prisma.DbNull },
     });
 
     // O endereço Stellar é mantido de propósito em `archivedStellarAddress`, onde
@@ -131,7 +144,13 @@ export class ScrubService {
   private async scrubRamps(tx: Prisma.TransactionClient, userId: string) {
     await tx.onrampTransaction.updateMany({
       where: { userId },
-      data: { pixCode: null, errorMessage: null },
+      // paymentInstructions é a versão multi-rail do pixCode. País e moeda
+      // ficam: fazem parte da trilha financeira, como valores e status.
+      data: {
+        pixCode: null,
+        paymentInstructions: Prisma.DbNull,
+        errorMessage: null,
+      },
     });
     await tx.offrampTransaction.updateMany({
       where: { userId },
@@ -157,6 +176,37 @@ export class ScrubService {
     await tx.etherfuseOrder.updateMany({
       where: { customerId: customer.id },
       data: { unsignedBurnXdr: null, signedBurnXdr: null },
+    });
+  }
+
+  /**
+   * O cadastro da Etherfuse no México. Ficam o id do cliente e a
+   * situação, que ligam os pedidos da trilha à Etherfuse; o RFC, a profissão,
+   * os arquivos, a CLABE e a carteira saem. O cliente na Etherfuse fica com o
+   * que ela guarda: ela não tem rota para apagar o cliente.
+   */
+  private async scrubEtherfuseAccount(
+    tx: Prisma.TransactionClient,
+    userId: string,
+  ) {
+    await tx.etherfuseAccount.updateMany({
+      where: { userId },
+      data: {
+        taxId: null,
+        occupationCode: null,
+        occupationLabel: null,
+        addressProofUrl: null,
+        addressProofType: null,
+        documentType: null,
+        documentFrontUrl: null,
+        documentBackUrl: null,
+        requirements: Prisma.DbNull,
+        rejectionReason: null,
+        bankClabe: null,
+        walletAddress: null,
+        launchTicketHash: null,
+        launchTicketExpiresAt: null,
+      },
     });
   }
 

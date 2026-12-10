@@ -4,12 +4,15 @@ import axios, { AxiosInstance } from 'axios';
 import FormData from 'form-data';
 import { mapBlindPayError } from './blindpay.errors';
 import {
+  BlindPayAnalyzeResult,
+  BlindPayAnalyzeType,
   BlindPayBankAccount,
   BlindPayBlockchainWallet,
   BlindPayPayin,
   BlindPayPayinQuote,
   BlindPayPayout,
   BlindPayPayoutQuote,
+  BlindPayPresignResult,
   BlindPayReceiver,
   BlindPayRfi,
   BlindPayRfiResponseBody,
@@ -128,6 +131,64 @@ export class BlindPayService implements OnModuleInit {
     }
   }
 
+  /**
+   * Pré-análise de um arquivo do cadastro, antes do envio. Devolve só um nível
+   * (alto, médio, baixo) e uma frase em inglês. No sandbox, sempre "high".
+   */
+  async analyzeFile(
+    fileBuffer: Buffer,
+    originalName: string,
+    mimeType: string,
+    type: BlindPayAnalyzeType,
+  ): Promise<BlindPayAnalyzeResult> {
+    try {
+      const form = new FormData();
+      form.append('type', type);
+      form.append('file', fileBuffer, {
+        filename: originalName,
+        contentType: mimeType,
+      });
+
+      const apiKey = this.config.getOrThrow<string>('BLINDPAY_API_KEY');
+      const baseUrl = this.config.get<string>(
+        'BLINDPAY_BASE_URL',
+        'https://api.blindpay.com',
+      );
+
+      const { data } = await axios.post<BlindPayAnalyzeResult>(
+        `${baseUrl}/v1/upload/analyze?instance_id=${this.instanceId}`,
+        form,
+        {
+          headers: {
+            ...form.getHeaders(),
+            Authorization: `Bearer ${apiKey}`,
+          },
+          timeout: 30_000,
+        },
+      );
+      return data;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
+  /**
+   * Link temporário (1 hora, fixo) para abrir um arquivo já enviado. Os
+   * arquivos ficam num depósito privado: sem o link, não abrem.
+   */
+  async presignFile(fileUrl: string): Promise<BlindPayPresignResult> {
+    try {
+      const { data } = await this.http.post<BlindPayPresignResult>(
+        '/presign',
+        { file_url: fileUrl },
+        { params: { instance_id: this.instanceId } },
+      );
+      return data;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
   // ─── Terms of Service ──────────────────────────────────────────────────────
 
   /**
@@ -192,6 +253,12 @@ export class BlindPayService implements OnModuleInit {
    * were asking for. Treating it as an error would make the cleanup job retry
    * forever over something already done.
    *
+   * A BlindPay não devolve 404 para um cliente já apagado: o sandbox respondeu
+   * 500 ao segundo DELETE, e 400 `CUSTOMERS_NOT_FOUND` à consulta (08/12/2026).
+   * Com um cadastro por país, o vigia repete a exclusão
+   * de todos quando um falha. Por isso, antes de dar erro, a consulta confirma
+   * se o cliente ainda existe.
+   *
    * Deleting the customer is not the same as BlindPay erasing the KYC records —
    * they are a regulated provider with their own retention. That is declared to
    * the user on the consent screen.
@@ -209,7 +276,27 @@ export class BlindPayService implements OnModuleInit {
         );
         return;
       }
+      if (await this.customerGone(receiverId)) {
+        this.logger.log(
+          `BlindPay customer ${receiverId} not found after a failed delete, treating as deleted`,
+        );
+        return;
+      }
       mapBlindPayError(err);
+    }
+  }
+
+  /** Só `true` quando a BlindPay diz que o cliente não existe. */
+  private async customerGone(receiverId: string): Promise<boolean> {
+    try {
+      await this.http.get(
+        `/instances/${this.instanceId}/customers/${receiverId}`,
+      );
+      return false;
+    } catch (err) {
+      if (!axios.isAxiosError(err)) return false;
+      const code = (err.response?.data as { code?: unknown } | undefined)?.code;
+      return err.response?.status === 404 || code === 'CUSTOMERS_NOT_FOUND';
     }
   }
 

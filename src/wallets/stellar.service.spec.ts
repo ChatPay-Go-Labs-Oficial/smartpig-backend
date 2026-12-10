@@ -9,7 +9,10 @@ import {
   Transaction,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
-import { StellarService } from './stellar.service';
+import {
+  StellarService,
+  StellarSubmissionUncertainError,
+} from './stellar.service';
 
 describe('StellarService fee sponsorship', () => {
   const treasury = Keypair.random();
@@ -131,6 +134,107 @@ describe('StellarService fee sponsorship', () => {
     await expect(service.submitFeeBumpTransaction(signedXdr)).rejects.toThrow(
       'Transaction failed: Assinatura inválida',
     );
+  });
+
+  describe('envio sem resultado', () => {
+    function serviceRejecting(error: unknown) {
+      const service = new StellarService(config);
+      const server = (service as any).server;
+      server.feeStats = jest.fn().mockResolvedValue({
+        fee_charged: { p90: '100' },
+      });
+      server.submitTransaction = jest.fn().mockRejectedValue(error);
+      return service;
+    }
+
+    it.each([
+      [
+        'tempo esgotado na rede',
+        { response: { status: 504, data: { title: 'Timeout' } } },
+      ],
+      ['rede fora do ar', { response: { status: 503, data: {} } }],
+      ['sem resposta', new Error('socket hang up')],
+    ])('%s: incerto, com o mesmo status de antes', async (_, error) => {
+      const { signedXdr } = buildUserTransaction('uncertain');
+
+      const err = await serviceRejecting(error)
+        .submitFeeBumpTransaction(signedXdr)
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(StellarSubmissionUncertainError);
+      expect(err).toBeInstanceOf(BadRequestException);
+    });
+
+    it('recusa com código de resultado não é incerta', async () => {
+      const { signedXdr } = buildUserTransaction('refused');
+
+      const err = await serviceRejecting({
+        response: {
+          status: 400,
+          data: { extras: { result_codes: { transaction: 'tx_bad_seq' } } },
+        },
+      })
+        .submitFeeBumpTransaction(signedXdr)
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(err).not.toBeInstanceOf(StellarSubmissionUncertainError);
+    });
+  });
+
+  describe('conferência do envio', () => {
+    it('o hash da transação é o mesmo antes e depois da assinatura', () => {
+      const service = new StellarService(config);
+      const { unsignedXdr, signedXdr } = buildUserTransaction('hash');
+
+      expect(service.transactionHash(unsignedXdr)).toBe(
+        service.transactionHash(signedXdr),
+      );
+      expect(service.transactionHash(unsignedXdr)).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it.each([
+      ['entrou e deu certo', { successful: true }, 'success'],
+      ['entrou com falha', { successful: false }, 'failed'],
+    ])('%s', async (_, tx, outcome) => {
+      const service = new StellarService(config);
+      const call = jest.fn().mockResolvedValue(tx);
+      const transaction = jest.fn(() => ({ call }));
+      (service as any).server.transactions = jest.fn(() => ({ transaction }));
+
+      await expect(service.transactionOutcome('abc')).resolves.toBe(outcome);
+      expect(transaction).toHaveBeenCalledWith('abc');
+    });
+
+    it('fora da rede: null; outro erro sobe', async () => {
+      const service = new StellarService(config);
+      const call = jest
+        .fn()
+        .mockRejectedValueOnce({ response: { status: 404 } })
+        .mockRejectedValueOnce({ response: { status: 503 } });
+      (service as any).server.transactions = jest.fn(() => ({
+        transaction: () => ({ call }),
+      }));
+
+      await expect(service.transactionOutcome('abc')).resolves.toBeNull();
+      await expect(service.transactionOutcome('abc')).rejects.toEqual({
+        response: { status: 503 },
+      });
+    });
+
+    it('o prazo acaba um minuto depois do fim da transação', () => {
+      const service = new StellarService(config);
+      const { unsignedXdr } = buildUserTransaction('prazo');
+      const maxTime =
+        Number(
+          new Transaction(unsignedXdr, Networks.TESTNET).timeBounds!.maxTime,
+        ) * 1000;
+
+      expect(service.transactionExpired(unsignedXdr, maxTime)).toBe(false);
+      expect(service.transactionExpired(unsignedXdr, maxTime + 61_000)).toBe(
+        true,
+      );
+    });
   });
 });
 

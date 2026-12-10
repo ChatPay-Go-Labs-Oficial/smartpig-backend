@@ -414,3 +414,36 @@ describe('PushDispatchJob', () => {
     expect(prisma.notification.findMany).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PushDispatchJob — botões dos avisos do cadastro', () => {
+  it('manda a categoria dos botões nos avisos do cadastro', async () => {
+    const { job, expo } = createJob({
+      pending: [
+        row('n1', 'u1', { type: 'KYC_INFO_REQUESTED' }),
+        row('n2', 'u1', { type: 'KYC_ACTION_REQUIRED' }),
+        row('n3', 'u1', { type: 'KYC_APPROVED' }),
+      ],
+      devices: [{ id: 'd1', userId: 'u1', token: 'ExponentPushToken[a]' }],
+    });
+
+    await job.dispatch();
+
+    const sent = expo.send.mock.calls.flat(2) as Record<string, unknown>[];
+    expect(sent.map((m) => m.categoryId)).toEqual([
+      'kyc-info',
+      'kyc-details',
+      'kyc-approved',
+    ]);
+  });
+
+  it('os outros avisos seguem sem categoria', async () => {
+    const { job, expo } = createJob({
+      pending: [row('n1')],
+      devices: [{ id: 'd1', userId: 'u1', token: 'ExponentPushToken[a]' }],
+    });
+
+    await job.dispatch();
+
+    expect(expo.send.mock.calls[0][0][0]).not.toHaveProperty('categoryId');
+  });
+});

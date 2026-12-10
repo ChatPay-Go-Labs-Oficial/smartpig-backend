@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AppPlatform, Prisma } from '@prisma/client';
 import { PrismaService } from '../infra/prisma/prisma.service';
+import type { PushLanguage } from './push-language';
 
 /**
  * Teto de aparelhos por conta. Sem ele, um cliente poderia registrar tokens
@@ -13,6 +14,8 @@ export interface RegisterDeviceInput {
   token: string;
   platform: 'ios' | 'android';
   appVersion?: string;
+  /** Idioma do app; sem ele, fica o último registrado. */
+  language?: PushLanguage;
 }
 
 const PLATFORM: Record<RegisterDeviceInput['platform'], AppPlatform> = {
@@ -33,6 +36,7 @@ export class PushDevicesService {
       userId,
       platform: PLATFORM[input.platform],
       appVersion: input.appVersion ?? null,
+      ...(input.language ? { language: input.language } : {}),
       lastSeenAt: new Date(),
       disabledAt: null,
     };

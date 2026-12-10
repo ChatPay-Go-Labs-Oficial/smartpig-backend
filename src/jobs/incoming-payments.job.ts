@@ -301,6 +301,7 @@ export class IncomingPaymentsJob {
                 RampStatus.PENDING,
                 RampStatus.AWAITING_PAYMENT,
                 RampStatus.PROCESSING,
+                RampStatus.ON_HOLD,
               ],
             },
             createdAt: { gte: openSince },

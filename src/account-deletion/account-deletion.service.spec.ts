@@ -36,9 +36,15 @@ interface Options {
   request?: Record<string, unknown> | null;
   wallet?: { stellarAddress: string; isActivated: boolean } | null;
   receiver?: { blindpayReceiverId: string } | null;
+  /** Um cadastro por país; no lugar de `receiver`. */
+  receivers?: { blindpayReceiverId: string }[];
+  /** Cadastros antigos, guardados a cada reenvio. */
+  attempts?: { blindpayReceiverId: string }[];
   failOnChain?: boolean;
   failScrub?: boolean;
   failBlindPay?: boolean;
+  /** Só este cliente da BlindPay falha. */
+  failBlindPayFor?: string;
   failIdentity?: boolean;
   openRequest?: Record<string, unknown> | null;
 }
@@ -58,9 +64,12 @@ function createService(options: Options = {}) {
     },
     wallet = { stellarAddress: ADDRESS, isActivated: true },
     receiver = { blindpayReceiverId: 'cus-1' },
+    receivers = receiver ? [receiver] : [],
+    attempts = [],
     failOnChain = false,
     failScrub = false,
     failBlindPay = false,
+    failBlindPayFor,
     failIdentity = false,
     openRequest = null,
   } = options;
@@ -105,7 +114,8 @@ function createService(options: Options = {}) {
       }),
     },
     walletAccount: { findFirst: jest.fn().mockResolvedValue(wallet) },
-    blindPayReceiver: { findUnique: jest.fn().mockResolvedValue(receiver) },
+    blindPayReceiver: { findMany: jest.fn().mockResolvedValue(receivers) },
+    blindPayKycAttempt: { findMany: jest.fn().mockResolvedValue(attempts) },
   };
 
   const eligibility = {
@@ -135,9 +145,11 @@ function createService(options: Options = {}) {
   };
 
   const blindpay = {
-    deleteCustomer: failBlindPay
-      ? jest.fn().mockRejectedValue(new Error('blindpay down'))
-      : jest.fn().mockResolvedValue(undefined),
+    deleteCustomer: jest.fn((id: string) =>
+      failBlindPay || id === failBlindPayFor
+        ? Promise.reject(new Error('blindpay down'))
+        : Promise.resolve(undefined),
+    ),
   };
 
   const identity = {
@@ -462,6 +474,88 @@ describe('AccountDeletionService · failure injected at each step', () => {
     await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
 
     expect(updates.some((u) => 'privyUserId' in u)).toBe(false);
+  });
+
+  it('deletes every BlindPay customer, one per country', async () => {
+    const { service, blindpay, updates } = createService({
+      receivers: [
+        { blindpayReceiverId: 'cus-br' },
+        { blindpayReceiverId: 'cus-mx' },
+      ],
+    });
+
+    await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
+
+    expect(blindpay.deleteCustomer).toHaveBeenCalledWith('cus-br');
+    expect(blindpay.deleteCustomer).toHaveBeenCalledWith('cus-mx');
+    expect(lastStatus(updates)).toBe('COMPLETED');
+  });
+
+  it('one customer failing leaves the BlindPay step to the job, even with the other gone', async () => {
+    const { service, blindpay, identity, updates } = createService({
+      receivers: [
+        { blindpayReceiverId: 'cus-br' },
+        { blindpayReceiverId: 'cus-mx' },
+      ],
+      failBlindPayFor: 'cus-br',
+    });
+
+    await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
+
+    // O segundo é tentado mesmo com o primeiro falhando.
+    expect(blindpay.deleteCustomer).toHaveBeenCalledWith('cus-mx');
+    expect(identity.deleteUser).toHaveBeenCalled();
+    const last = updates[updates.length - 1];
+    expect(last).not.toHaveProperty('blindpayDeletedAt');
+    expect(last).not.toHaveProperty('status');
+  });
+
+  it('also deletes the old customers left by each resubmission (DT-37)', async () => {
+    const { service, blindpay, prisma, updates } = createService({
+      receivers: [{ blindpayReceiverId: 'cus-mx-3' }],
+      attempts: [
+        { blindpayReceiverId: 'cus-mx-1' },
+        { blindpayReceiverId: 'cus-mx-2' },
+      ],
+    });
+
+    await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
+
+    expect(prisma.blindPayKycAttempt.findMany).toHaveBeenCalledWith({
+      where: { receiver: { userId: USER } },
+      select: { blindpayReceiverId: true },
+    });
+    expect(blindpay.deleteCustomer.mock.calls.map((c) => c[0])).toEqual([
+      'cus-mx-3',
+      'cus-mx-1',
+      'cus-mx-2',
+    ]);
+    expect(lastStatus(updates)).toBe('COMPLETED');
+  });
+
+  it('deletes a customer once even if it is both current and archived', async () => {
+    const { service, blindpay } = createService({
+      receivers: [{ blindpayReceiverId: 'cus-1' }],
+      attempts: [{ blindpayReceiverId: 'cus-1' }],
+    });
+
+    await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
+
+    expect(blindpay.deleteCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it('an old customer failing leaves the BlindPay step to the job', async () => {
+    const { service, updates } = createService({
+      receivers: [{ blindpayReceiverId: 'cus-mx-2' }],
+      attempts: [{ blindpayReceiverId: 'cus-mx-1' }],
+      failBlindPayFor: 'cus-mx-1',
+    });
+
+    await service.confirmDeletion(USER, PRIVY, REQUEST, ACKS);
+
+    const last = updates[updates.length - 1];
+    expect(last).not.toHaveProperty('blindpayDeletedAt');
+    expect(last).not.toHaveProperty('status');
   });
 
   it('an account without a BlindPay customer counts that step as done', async () => {

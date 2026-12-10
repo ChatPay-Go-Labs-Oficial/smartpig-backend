@@ -82,7 +82,7 @@ describe('UsernamesService', () => {
     prisma.user.findUnique.mockResolvedValue({
       name: 'João Silva',
       deletedAt: null,
-      blindpayReceiver: { name: 'João KYC', kycStatus: 'APPROVED' },
+      blindpayReceivers: [{ name: 'João KYC', kycStatus: 'APPROVED' }],
       etherfuseCustomer: null,
       wallets: [{ stellarAddress: 'GADDRESS' }],
     });
@@ -95,6 +95,40 @@ describe('UsernamesService', () => {
       receives: { USDC: true, EURC: false, XLM: true },
     });
     expect(stellar.hasTrustline).toHaveBeenCalledTimes(2);
+  });
+
+  it('is verified when any cadastro is approved, with that name', async () => {
+    const { service, prisma } = setup();
+    prisma.user.findUnique.mockResolvedValue({
+      name: 'João Silva',
+      deletedAt: null,
+      blindpayReceivers: [
+        { name: 'João MX', kycStatus: 'REJECTED' },
+        { name: 'João BR', kycStatus: 'APPROVED' },
+      ],
+      etherfuseCustomer: null,
+      wallets: [{ stellarAddress: 'GADDRESS' }],
+    });
+
+    await expect(service.resolve('joao.silva')).resolves.toMatchObject({
+      displayName: 'João BR',
+      verified: true,
+    });
+  });
+
+  it('is not verified while no cadastro is approved', async () => {
+    const { service, prisma } = setup();
+    prisma.user.findUnique.mockResolvedValue({
+      name: 'João Silva',
+      deletedAt: null,
+      blindpayReceivers: [{ name: 'João MX', kycStatus: 'VERIFYING' }],
+      etherfuseCustomer: null,
+      wallets: [{ stellarAddress: 'GADDRESS' }],
+    });
+
+    await expect(service.resolve('joao.silva')).resolves.toMatchObject({
+      verified: false,
+    });
   });
 
   it('does not expose whether an invalid or absent exact name ever existed', async () => {

@@ -10,6 +10,7 @@ import {
   type ValidationOptions,
 } from 'class-validator';
 import { Expo } from 'expo-server-sdk';
+import { PUSH_LANGUAGES, type PushLanguage } from '../push-language';
 
 export const PUSH_PLATFORMS = ['ios', 'android'] as const;
 
@@ -53,4 +54,13 @@ export class RegisterDeviceDto {
   @MaxLength(32)
   @Matches(/^[0-9A-Za-z.+-]+$/)
   appVersion?: string;
+
+  @ApiPropertyOptional({
+    enum: PUSH_LANGUAGES,
+    description:
+      'Idioma do app, para o texto dos avisos que dependem do idioma. Sem ele, fica o último registrado (ou português).',
+  })
+  @IsOptional()
+  @IsIn(PUSH_LANGUAGES)
+  language?: PushLanguage;
 }

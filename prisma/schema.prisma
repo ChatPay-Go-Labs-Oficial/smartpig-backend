@@ -46,10 +46,44 @@ enum RampStatus {
   PENDING
   AWAITING_PAYMENT
   PROCESSING
+  /// Retida pelo provedor para revisão; segue em andamento.
+  ON_HOLD
   DELEGATION_NEEDED
   COMPLETED
   FAILED
   REFUNDED
+  /// Saque que ninguém assinou no prazo: nada saiu da carteira e nada existe
+  /// no provedor. Encerrado pela conciliação, sem aviso no celular.
+  EXPIRED
+}
+
+/// Sentido de uma rota de rampa: depósito (moeda local → dólar digital) ou saque.
+enum RampDirection {
+  DEPOSIT
+  WITHDRAW
+}
+
+/// Estado de uma rota de rampa. RESTRICTED libera só as contas da lista.
+enum RampAvailability {
+  ENABLED
+  DISABLED
+  RESTRICTED
+}
+
+/// Quem mudou o estado de um depósito ou saque. MANUAL: a conferência pedida
+/// pelo time na rota de administração, ligada ao registro da ação.
+enum RampEventSource {
+  WEBHOOK
+  SYNC
+  APP
+  RECONCILIATION
+  MANUAL
+}
+
+/// Resultado de uma ação de administração.
+enum AdminActionOutcome {
+  OK
+  ERROR
 }
 
 enum EtherfuseKycStatus {
@@ -158,10 +192,14 @@ model User {
   refreshTokens      RefreshToken[]
   auditLogs          ApiAuditLog[]
   managedVaults      ManagedVault[]
-  blindpayReceiver   BlindPayReceiver?
+  /// Um cadastro por país.
+  blindpayReceivers  BlindPayReceiver[]
   onrampTxns         OnrampTransaction[]
   offrampTxns        OfframpTransaction[]
+  rampQuotes         RampQuote[]
   etherfuseCustomer  EtherfuseCustomer?
+  /// Cadastro da Etherfuse no México, pela API nova.
+  etherfuseAccount   EtherfuseAccount?
   giftsSent          Gift[]                          @relation("giftsSent")
   giftsReceived      Gift[]                          @relation("giftsReceived")
   disclosureAcks     VaultDisclosureAcknowledgment[]
@@ -859,14 +897,19 @@ model ApiAuditLog {
 // BlindPay On/Off Ramp
 // ─────────────────────────────────────────────
 
+/// Cadastro da conta na BlindPay, um por país: trocar o país da conta não
+/// apaga nem muda o cadastro do país anterior.
 model BlindPayReceiver {
   id                 String  @id @default(cuid())
-  userId             String  @unique
+  userId             String
   blindpayReceiverId String  @unique
   name               String
   taxId              String?
   /// ToS aceito na criação do customer. Guardado para reaproveitar no reenvio.
   tosId              String?
+  /// País do rail de ramp (BR/MX/AR/CO — ver src/ramp/ramp-rails.ts). String
+  /// e não enum: o registry de rails é a fonte de verdade.
+  country            String  @default("BR")
 
   kycStatus       BlindPayKycStatus @default(VERIFYING)
   /// kyc_warnings / fraud_warnings crus da BlindPay — o formato não é
@@ -875,6 +918,12 @@ model BlindPayReceiver {
   /// Mensagem de rejeição já achatada, para exibição e para o mapa pt-BR.
   rejectionReason String?
   kycUpdatedAt    DateTime?
+  /// Prazo do pedido de informação aberto (`expires_at` da BlindPay), para o
+  /// lembrete de 3 dias antes. Vazio fora do pedido de informação.
+  rfiExpiresAt    DateTime?
+  /// Quando a resposta ao pedido de informação passou pelo backend. Vale o
+  /// "em análise de novo" antes de a BlindPay mudar a situação.
+  rfiAnsweredAt   DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -886,6 +935,7 @@ model BlindPayReceiver {
   offrampTxns       OfframpTransaction[]
   kycAttempts       BlindPayKycAttempt[]
 
+  @@unique([userId, country])
   @@index([blindpayReceiverId])
   @@map("blindpay_receivers")
 }
@@ -895,8 +945,8 @@ model BlindPayReceiver {
 /// A BlindPay não permite corrigir o KYC de um customer existente ("To retry
 /// after a rejection, create a brand new customer"), então cada reenvio cria
 /// um customer novo. O row de BlindPayReceiver é atualizado com o novo
-/// blindpayReceiverId e o anterior é arquivado aqui — assim userId continua
-/// @unique e não precisamos de índice único parcial.
+/// blindpayReceiverId e o anterior é arquivado aqui — assim conta e país
+/// continuam únicos e não precisamos de índice único parcial.
 model BlindPayKycAttempt {
   id                 String            @id @default(cuid())
   receiverId         String
@@ -919,6 +969,10 @@ model BlindPayBankAccount {
   blindpayBankAccountId String  @unique
   type                  String
   pixKey                String?
+  /// Campos BlindPay da conta (snake_case, menos type/name) para rails não-Pix.
+  /// Null em contas Pix, que seguem usando pixKey. Usado para recriar a conta
+  /// no reenvio de KYC.
+  details               Json?
   isDefault             Boolean @default(false)
 
   createdAt DateTime @default(now())
@@ -947,28 +1001,45 @@ model BlindPayBlockchainWallet {
 }
 
 model OnrampTransaction {
-  id                 String     @id @default(cuid())
-  idempotencyKey     String     @unique
-  userId             String
-  receiverId         String
-  blockchainWalletId String
-  blindpayPayinId    String?    @unique
-  blindpayQuoteId    String?
-  amountBrl          Decimal    @db.Decimal(20, 2)
-  amountUsdc         Decimal?   @db.Decimal(20, 6)
-  pixCode            String?    @db.Text
-  status             RampStatus @default(PENDING)
-  errorMessage       String?
-  completedAt        DateTime?
-  createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
+  id                  String     @id @default(cuid())
+  idempotencyKey      String     @unique
+  userId              String
+  receiverId          String
+  blockchainWalletId  String
+  blindpayPayinId     String?    @unique
+  /// Pedido na Etherfuse. O id do pedido é o da cotação.
+  etherfuseOrderId    String?    @unique
+  blindpayQuoteId     String?
+  /// Moeda fiat do payin (BRL/MXN/ARS/COP).
+  fiatCurrency        String     @default("BRL")
+  /// Valor em unidades menores de fiatCurrency; nome histórico.
+  amountBrl           Decimal    @db.Decimal(20, 2)
+  amountUsdc          Decimal?   @db.Decimal(20, 6)
+  pixCode             String?    @db.Text
+  /// Instrução de pagamento normalizada por método (pix/spei/transfers/pse).
+  paymentInstructions Json?
+  status              RampStatus @default(PENDING)
+  errorMessage        String?
+  /// Motivo da falha ou do estorno, em código nosso (ramp-status.ts).
+  failureCode         String?
+  /// Provedor que atende o depósito.
+  provider            String     @default("blindpay")
+  /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um depósito.
+  rampQuoteId         String?    @unique
+  completedAt         DateTime?
+  /// Última conferência com o provedor pela conciliação.
+  reconciledAt        DateTime?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
 
   user             User                     @relation(fields: [userId], references: [id])
   receiver         BlindPayReceiver         @relation(fields: [receiverId], references: [id])
   blockchainWallet BlindPayBlockchainWallet @relation(fields: [blockchainWalletId], references: [id])
+  rampQuote        RampQuote?               @relation(fields: [rampQuoteId], references: [id])
 
   @@index([userId, status])
   @@index([blindpayPayinId])
+  @@index([status, updatedAt])
   @@map("onramp_transactions")
 }
 
@@ -979,25 +1050,195 @@ model OfframpTransaction {
   receiverId            String
   bankAccountId         String
   blindpayPayoutId      String?    @unique
+  /// Pedido na Etherfuse, gravado quando o envio sai da carteira.
+  etherfuseOrderId      String?    @unique
   blindpayQuoteId       String?
   amountUsdc            Decimal    @db.Decimal(20, 6)
+  /// Moeda fiat recebida na conta de destino (BRL/MXN/ARS/COP).
+  fiatCurrency          String     @default("BRL")
+  /// Valor em unidades menores de fiatCurrency; nome histórico.
   amountBrl             Decimal?   @db.Decimal(20, 2)
   senderWalletAddress   String
   unsignedDelegationXdr String?    @db.Text
   signedDelegationHash  String?
   status                RampStatus @default(PENDING)
   errorMessage          String?
+  /// Motivo da falha ou do estorno, em código nosso (ramp-status.ts).
+  failureCode           String?
+  /// Provedor que atende o saque.
+  provider              String     @default("blindpay")
+  /// Cotação confirmada pela pessoa (rotas neutras). Uma cotação, um saque.
+  rampQuoteId           String?    @unique
   completedAt           DateTime?
+  /// Última conferência com o provedor pela conciliação.
+  reconciledAt          DateTime?
   createdAt             DateTime   @default(now())
   updatedAt             DateTime   @updatedAt
 
   user        User                @relation(fields: [userId], references: [id])
   receiver    BlindPayReceiver    @relation(fields: [receiverId], references: [id])
   bankAccount BlindPayBankAccount @relation(fields: [bankAccountId], references: [id])
+  rampQuote   RampQuote?          @relation(fields: [rampQuoteId], references: [id])
 
   @@index([userId, status])
   @@index([blindpayPayoutId])
+  @@index([status, updatedAt])
   @@map("offramp_transactions")
+}
+
+/// O que cada país oferece em depósito e saque, por provedor. A parte fixa do
+/// país (moeda, trilho, tipo de conta, nível de cadastro) mora no registry de
+/// rails (src/ramp/ramp-rails.ts); aqui fica o que muda sem deploy nem versão
+/// nova do app: o estado e os limites. Sem linha, a rota não existe.
+model RampRouteConfig {
+  id                      String           @id @default(cuid())
+  /// País do registry de rails (BR/MX/AR/CO).
+  country                 String
+  direction               RampDirection
+  /// Provedor que atende a rota ("blindpay" ou "etherfuse").
+  provider                String
+  availability            RampAvailability @default(DISABLED)
+  /// Contas (users.id) liberadas quando a rota está RESTRICTED.
+  allowedUserIds          String[]         @default([])
+  /// Limites do valor em dólar, por operação.
+  minUsd                  Decimal          @db.Decimal(12, 2)
+  maxUsd                  Decimal          @db.Decimal(12, 2)
+  /// Prazo típico até o dinheiro chegar, em minutos. Vazio: não informado.
+  estimatedArrivalMinutes Int?
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+
+  @@unique([country, direction, provider])
+  @@map("ramp_route_configs")
+}
+
+/// Cotação de depósito ou saque mostrada à pessoa nas rotas neutras. A criação
+/// usa exatamente esta cotação; o id é nosso, e o do provedor não sai do
+/// backend. Valores em unidades menores: centavos da moeda local e de dólar.
+model RampQuote {
+  id                 String        @id @default(cuid())
+  userId             String
+  direction          RampDirection
+  provider           String
+  country            String
+  /// Id da cotação no provedor.
+  providerQuoteId    String
+  /// Carteira que recebe (depósito) ou conta que recebe (saque).
+  blockchainWalletId String?
+  bankAccountId      String?
+  fiatCurrency       String
+  fiatAmount         Decimal       @db.Decimal(20, 2)
+  usdAmount          Decimal       @db.Decimal(20, 2)
+  /// Moeda local por dólar: o câmbio comercial e o aplicado.
+  commercialRate     Decimal       @db.Decimal(20, 6)
+  appliedRate        Decimal       @db.Decimal(20, 6)
+  providerFeeUsd     Decimal       @db.Decimal(20, 2)
+  partnerFeeUsd      Decimal       @db.Decimal(20, 2)
+  expiresAt          DateTime
+  createdAt          DateTime      @default(now())
+
+  user    User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  onramp  OnrampTransaction?
+  offramp OfframpTransaction?
+
+  @@index([userId, createdAt])
+  @@map("ramp_quotes")
+}
+
+/// Trilha de auditoria: cada mudança de estado de depósito e saque, com a
+/// origem. Só ids e estados, sem dado pessoal.
+model RampStatusEvent {
+  id             String          @id @default(cuid())
+  direction      RampDirection
+  /// onramp_transactions.id ou offramp_transactions.id, conforme o sentido.
+  transactionId  String
+  /// Vazio na criação.
+  fromStatus     RampStatus?
+  toStatus       RampStatus
+  source         RampEventSource
+  /// Aviso que trouxe a mudança (ramp_webhook_events.id), quando veio de aviso.
+  webhookEventId String?
+  /// Ação de administração que trouxe a mudança (admin_actions.id), na
+  /// conferência manual.
+  adminActionId  String?
+  createdAt      DateTime        @default(now())
+
+  @@index([direction, transactionId, createdAt])
+  @@map("ramp_status_events")
+}
+
+/// Avisos recebidos dos provedores de rampa. O id do aviso é único por
+/// provedor: o repetido não é processado de novo.
+model RampWebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  /// Id do aviso no provedor (svix-id na BlindPay).
+  eventId     String
+  eventType   String?
+  /// Id do recurso no provedor (payin, payout, customer).
+  resourceId  String?
+  receivedAt  DateTime  @default(now())
+  /// Vazio enquanto não terminou de processar: a nova entrega processa de novo.
+  processedAt DateTime?
+
+  @@unique([provider, eventId])
+  @@map("ramp_webhook_events")
+}
+
+/// Cadastro da Etherfuse no México, feito sobre o
+/// cadastro do México já aprovado na BlindPay: o backend manda por trás o que a
+/// pessoa já deu e junta o que falta. Um por conta. Código novo, separado das
+/// tabelas do protótipo (etherfuse_customers e as outras), que saem com ele.
+model EtherfuseAccount {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  /// Id do cliente na Etherfuse, gerado aqui e mandado na criação.
+  organizationId        String    @unique
+  /// Situação na Etherfuse: notStarted, inProgress, submitted, approved, denied.
+  status                String    @default("notStarted")
+  /// A Etherfuse pede correção.
+  needsWork             Boolean   @default(false)
+  /// O que a Etherfuse pedia na última consulta, como ela manda.
+  requirements          Json?
+  /// Motivo da recusa, em inglês, como a Etherfuse manda. Não vai para o app.
+  rejectionReason       String?
+  /// O nome que vai para a Etherfuse, como a pessoa escreveu (o formato do SAT
+  /// é aplicado no envio). Vem do cadastro da BlindPay no primeiro envio; no
+  /// reenvio, a pessoa pode corrigir, e a correção vale só aqui. Os sobrenomes
+  /// ficam juntos em `lastName`.
+  firstName             String?
+  lastName              String?
+  /// RFC, profissão (código da lista da Etherfuse) e comprovante de endereço.
+  taxId                 String?
+  occupationCode        String?
+  occupationLabel       String?
+  addressProofUrl       String?
+  addressProofType      String?
+  /// Documento novo de um reenvio; sem ele, vale o do cadastro da BlindPay.
+  documentType          String?
+  documentFrontUrl      String?
+  documentBackUrl       String?
+  /// Quando cada item foi mandado: { "personalData": "2026-12-08T..." }.
+  sent                  Json?
+  /// A CLABE e a carteira registradas na Etherfuse, e se já servem.
+  bankAccountId         String?
+  bankClabe             String?
+  bankAccountReady      Boolean   @default(false)
+  walletAccountId       String?
+  walletAddress         String?
+  walletAccountReady    Boolean   @default(false)
+  /// Endereço de uso único da tela da selfie: o hash do código e a validade.
+  launchTicketHash      String?   @unique
+  launchTicketExpiresAt DateTime?
+  /// O último envio da pessoa: o primeiro ou o reenvio.
+  submittedAt           DateTime?
+  approvedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("etherfuse_accounts")
 }
 
 // ─────────────────────────────────────────────
@@ -1263,6 +1504,9 @@ enum NotificationType {
   GIFT_EXPIRING
   KYC_APPROVED
   KYC_REJECTED
+  KYC_ACTION_REQUIRED
+  KYC_INFO_REQUESTED
+  KYC_INFO_REMINDER
   APP_UPDATE_AVAILABLE
   ANNOUNCEMENT
 }
@@ -1284,6 +1528,9 @@ model PushDevice {
   token      String      @unique
   platform   AppPlatform
   appVersion String?
+  /// Idioma do app no aparelho ("pt-BR" ou "es"), para o texto do push que
+  /// depende do idioma. Sem ele, português.
+  language   String?
   lastSeenAt DateTime    @default(now())
   /// Preenchido quando o Expo responde DeviceNotRegistered. Volta a null quando
   /// o app registra o token de novo.
@@ -1342,4 +1589,37 @@ model Notification {
   @@index([status, createdAt])
   @@index([userId])
   @@map("notifications")
+}
+
+/// Ações feitas pelas rotas de administração que mudam algo: quem, quando, o
+/// pedido e o resultado. Gravada antes da ação e completada depois; sem o
+/// registro, a ação não acontece. Leituras não entram.
+model AdminAction {
+  id           String              @id @default(cuid())
+  /// Quem fez, pelo cabeçalho x-admin-actor. Declarado: a chave é uma só.
+  actor        String
+  method       String
+  /// Rota no molde, com os parâmetros (ex.: /admin/vaults/:id).
+  route        String
+  /// Valores dos parâmetros da rota, juntos (ex.: BR/deposit/blindpay).
+  target       String?
+  params       Json?
+  /// Corpo do pedido, sem segredos e com tamanho limitado.
+  body         Json?
+  /// Vazio enquanto a ação não terminou, ou se o servidor caiu no meio.
+  outcome      AdminActionOutcome?
+  errorStatus  Int?
+  errorCode    String?
+  errorMessage String?
+  /// Antes e depois, onde a ação muda um estado (configuração por país,
+  /// porquinho).
+  before       Json?
+  after        Json?
+  createdAt    DateTime            @default(now())
+  finishedAt   DateTime?
+
+  @@index([createdAt])
+  @@index([route, createdAt])
+  @@index([target])
+  @@map("admin_actions")
 }

@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AdminAuditModule } from './admin-audit/admin-audit.module';
 import { ConfigModule } from './config/config.module';
 import { PrismaModule } from './infra/prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
@@ -17,7 +18,6 @@ import { GiftsModule } from './gifts/gifts.module';
 import { JobsModule } from './jobs/jobs.module';
 import { VaultManagerModule } from './vault-manager/vault-manager.module';
 import { RampModule } from './ramp/ramp.module';
-import { EtherfuseRampModule } from './etherfuse-ramp/etherfuse-ramp.module';
 import { AppConfigModule } from './app-config/app-config.module';
 import { VaultRegistryModule } from './vault-registry/vault-registry.module';
 import { ConversionsModule } from './conversions/conversions.module';
@@ -52,10 +52,10 @@ import { NotificationsModule } from './notifications/notifications.module';
     JobsModule,
     VaultManagerModule,
     RampModule,
-    EtherfuseRampModule,
     AppConfigModule,
     AccountDeletionModule,
     NotificationsModule,
+    AdminAuditModule,
   ],
   controllers: [AppController],
   providers: [

@@ -18,6 +18,9 @@ import { PushDispatchJob } from './push-dispatch.job';
 import { PushReceiptsJob } from './push-receipts.job';
 import { IncomingPaymentsJob } from './incoming-payments.job';
 import { HorizonPaymentsClient } from './horizon-payments.client';
+import { RampReconciliationJob } from './ramp-reconciliation.job';
+import { KycReminderJob } from './kyc-reminder.job';
+import { RampModule } from '../ramp/ramp.module';
 
 @Module({
   imports: [
@@ -27,6 +30,7 @@ import { HorizonPaymentsClient } from './horizon-payments.client';
     GiftsModule,
     PricingModule,
     NotificationsModule,
+    RampModule,
   ],
   providers: [
     ReconciliationJob,
@@ -42,6 +46,8 @@ import { HorizonPaymentsClient } from './horizon-payments.client';
     PushReceiptsJob,
     IncomingPaymentsJob,
     HorizonPaymentsClient,
+    RampReconciliationJob,
+    KycReminderJob,
   ],
 })
 export class JobsModule {}
