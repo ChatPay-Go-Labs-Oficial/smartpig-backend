@@ -203,6 +203,24 @@ describe('RampTransitionsService', () => {
     );
   });
 
+  it('conferência manual: a linha da trilha leva o registro da ação', async () => {
+    const { service, prisma } = harness();
+
+    await service.deposit(deposit(RampStatus.AWAITING_PAYMENT), {
+      status: RampStatus.COMPLETED,
+      source: RampEventSource.MANUAL,
+      adminActionId: 'act_1',
+    });
+
+    expect(prisma.rampStatusEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        toStatus: RampStatus.COMPLETED,
+        source: RampEventSource.MANUAL,
+        adminActionId: 'act_1',
+      }),
+    });
+  });
+
   it('a criação é a primeira linha da trilha, sem estado de antes', async () => {
     const { service, prisma } = harness();
 

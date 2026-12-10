@@ -39,9 +39,11 @@ describe('RampCapabilitiesService', () => {
       },
       user: { findMany: jest.fn() },
     };
+    const audit = { recordChange: jest.fn() };
     return {
-      service: new RampCapabilitiesService(prisma as any),
+      service: new RampCapabilitiesService(prisma as any, audit as any),
       prisma,
+      audit,
     };
   }
 
@@ -176,12 +178,15 @@ describe('RampCapabilitiesService', () => {
 
   describe('updateConfig', () => {
     it('muda estado, lista e limites de uma rota existente', async () => {
-      const { service, prisma } = createHarness();
+      const { service, prisma, audit } = createHarness();
       prisma.rampRouteConfig.findUnique.mockResolvedValue(
         row('MX', RampDirection.DEPOSIT, 'RESTRICTED'),
       );
       prisma.user.findMany.mockResolvedValue([{ id: 'u1' }]);
-      prisma.rampRouteConfig.update.mockResolvedValue({});
+      prisma.rampRouteConfig.update.mockResolvedValue({
+        ...row('MX', RampDirection.DEPOSIT, 'RESTRICTED', ['u1']),
+        minUsd: new Prisma.Decimal(5),
+      });
 
       await service.updateConfig('mx', 'deposit', 'BlindPay', {
         availability: RampAvailability.RESTRICTED,
@@ -201,6 +206,11 @@ describe('RampCapabilitiesService', () => {
       expect(call.data.allowedUserIds).toEqual(['u1']);
       expect(call.data.minUsd.toFixed(2)).toBe('5.00');
       expect(call.data.maxUsd.toFixed(2)).toBe('10000.00');
+      // O antes e o depois vão para o registro da ação de administração.
+      expect(audit.recordChange).toHaveBeenCalledWith(
+        expect.objectContaining({ allowedUserIds: [], minUsd: '10' }),
+        expect.objectContaining({ allowedUserIds: ['u1'], minUsd: '5' }),
+      );
     });
 
     it('recusa país, sentido e provedor desconhecidos', async () => {

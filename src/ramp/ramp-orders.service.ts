@@ -41,6 +41,7 @@ import { TrustlinesService } from '../wallets/trustlines.service';
 import { receiverWhere } from './kyc-receiver';
 import type {
   ProviderDepositState,
+  ProviderWithdrawalState,
   RampProviderAdapter,
 } from './providers/ramp-provider';
 import {
@@ -66,6 +67,23 @@ import type {
   DepositQuoteDto,
   WithdrawalQuoteDto,
 } from './dto/ramp-orders.dto';
+
+/** Resultado da conferência manual de uma operação. */
+export interface ManualReconcileResult {
+  direction: RampDirection;
+  id: string;
+  provider: string;
+  /** Nosso estado antes da conferência. */
+  before: RampStatus;
+  /** O que o provedor diz agora, no nosso vocabulário. */
+  atProvider: RampStatus;
+  /**
+   * Nosso estado depois. Igual ao do provedor, ou o de antes quando a regra
+   * não deixa mudar (estado final não volta atrás).
+   */
+  after: RampStatus;
+  changed: boolean;
+}
 
 /** Cadastro que libera depósito e saque. */
 const APPROVED_KYC: ReadonlySet<BlindPayKycStatus> = new Set([
@@ -521,6 +539,76 @@ export class RampOrdersService {
   }
 
   /**
+   * Conferência pedida pelo time, pela rota de administração: a mesma da
+   * rotina, para uma operação, também em estado final (que a rotina não olha).
+   * A mudança, se houver, segue a regra de sempre e entra na trilha como
+   * MANUAL, ligada ao registro da ação. Nunca grava um estado escolhido à mão.
+   */
+  async reconcileManually(
+    direction: RampDirection,
+    id: string,
+    adminActionId: string | null,
+  ): Promise<ManualReconcileResult> {
+    const deposit = direction === RampDirection.DEPOSIT;
+    const txn = deposit
+      ? await this.prisma.onrampTransaction.findUnique({ where: { id } })
+      : await this.prisma.offrampTransaction.findUnique({ where: { id } });
+    if (!txn) {
+      throw new NotFoundException({
+        statusCode: 404,
+        code: 'RAMP_TRANSACTION_NOT_FOUND',
+        message: 'Operação não encontrada.',
+      });
+    }
+    const provider = this.providerFor(txn.provider);
+    let atProvider: RampStatus;
+    let after: OnrampTransaction | OfframpTransaction;
+    try {
+      if (deposit) {
+        const onramp = txn as OnrampTransaction;
+        const read = await this.readDepositAtProvider(onramp);
+        if (!read) throw notAtProvider();
+        atProvider = read.state.status;
+        after = await this.applyDepositState(
+          onramp,
+          read.state,
+          RampEventSource.MANUAL,
+          read.account,
+          undefined,
+          adminActionId,
+        );
+      } else {
+        const offramp = txn as OfframpTransaction;
+        const state = await this.readWithdrawalAtProvider(offramp);
+        if (!state) throw notAtProvider();
+        atProvider = state.status;
+        after = await this.transitions.withdrawal(offramp, {
+          status: state.status,
+          source: RampEventSource.MANUAL,
+          failureCode: state.failureCode,
+          adminActionId,
+        });
+      }
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw provider.translateError(err);
+    }
+    const data = { reconciledAt: new Date() };
+    await (deposit
+      ? this.prisma.onrampTransaction.update({ where: { id }, data })
+      : this.prisma.offrampTransaction.update({ where: { id }, data }));
+    return {
+      direction,
+      id,
+      provider: provider.id,
+      before: txn.status,
+      atProvider,
+      after: after.status,
+      changed: after.status !== txn.status,
+    };
+  }
+
+  /**
    * Aviso de pedido da Etherfuse. O saque só é achado depois do envio (o
    * pedido nasce antes, na criação); antes disso, o aviso não muda nada.
    */
@@ -567,9 +655,19 @@ export class RampOrdersService {
     txn: OnrampTransaction,
     source: RampEventSource,
   ): Promise<OnrampTransaction> {
+    const read = await this.readDepositAtProvider(txn);
+    if (!read) return txn;
+    return this.applyDepositState(txn, read.state, source, read.account);
+  }
+
+  /** Estado do depósito no provedor; null se ele ainda não existe lá. */
+  private async readDepositAtProvider(txn: OnrampTransaction): Promise<{
+    state: ProviderDepositState;
+    account: EtherfuseAccount | null;
+  } | null> {
     const rail = findRailForRowCurrency(txn);
     const ref = txn.blindpayPayinId ?? txn.etherfuseOrderId;
-    if (!ref || !rail) return txn;
+    if (!ref || !rail) return null;
     const provider = this.providerFor(txn.provider);
     const account = await this.etherfuseCustomer(provider, txn.userId);
     const state = await provider.getDeposit({
@@ -577,7 +675,7 @@ export class RampOrdersService {
       depositRef: ref,
       customerRef: account?.organizationId,
     });
-    return this.applyDepositState(txn, state, source, account);
+    return { state, account };
   }
 
   /** Completa a instrução de pagamento que chegou atrasada e muda o estado. */
@@ -587,6 +685,7 @@ export class RampOrdersService {
     source: RampEventSource,
     account: EtherfuseAccount | null,
     webhookEventId?: string,
+    adminActionId?: string | null,
   ): Promise<OnrampTransaction> {
     if (
       txn.paymentInstructions == null &&
@@ -606,6 +705,7 @@ export class RampOrdersService {
       source,
       failureCode: state.failureCode,
       webhookEventId,
+      adminActionId,
     });
   }
 
@@ -613,18 +713,26 @@ export class RampOrdersService {
     txn: OfframpTransaction,
     source: RampEventSource,
   ): Promise<OfframpTransaction> {
-    const ref = txn.blindpayPayoutId ?? txn.etherfuseOrderId;
-    if (!ref) return txn;
-    const provider = this.providerFor(txn.provider);
-    const account = await this.etherfuseCustomer(provider, txn.userId);
-    const state = await provider.getWithdrawal({
-      withdrawalRef: ref,
-      customerRef: account?.organizationId,
-    });
+    const state = await this.readWithdrawalAtProvider(txn);
+    if (!state) return txn;
     return this.transitions.withdrawal(txn, {
       status: state.status,
       source,
       failureCode: state.failureCode,
+    });
+  }
+
+  /** Estado do saque no provedor; null se ele ainda não existe lá. */
+  private async readWithdrawalAtProvider(
+    txn: OfframpTransaction,
+  ): Promise<ProviderWithdrawalState | null> {
+    const ref = txn.blindpayPayoutId ?? txn.etherfuseOrderId;
+    if (!ref) return null;
+    const provider = this.providerFor(txn.provider);
+    const account = await this.etherfuseCustomer(provider, txn.userId);
+    return provider.getWithdrawal({
+      withdrawalRef: ref,
+      customerRef: account?.organizationId,
     });
   }
 
@@ -1222,4 +1330,14 @@ function renamePayerFields(err: unknown): unknown {
     ]),
   );
   return new BadRequestException({ ...body, fields });
+}
+
+/** Operação que ainda não chegou ao provedor: não há o que conferir. */
+function notAtProvider(): ConflictException {
+  return new ConflictException({
+    statusCode: 409,
+    code: 'RAMP_NOT_AT_PROVIDER',
+    message:
+      'A operação ainda não chegou ao provedor (ex.: saque sem assinatura).',
+  });
 }

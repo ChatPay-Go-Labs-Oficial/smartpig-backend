@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { AdminAuditModule } from './admin-audit/admin-audit.module';
 import { ConfigModule } from './config/config.module';
 import { PrismaModule } from './infra/prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
@@ -56,6 +57,7 @@ import { NotificationsModule } from './notifications/notifications.module';
     AppConfigModule,
     AccountDeletionModule,
     NotificationsModule,
+    AdminAuditModule,
   ],
   controllers: [AppController],
   providers: [

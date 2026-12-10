@@ -56,12 +56,15 @@ function createService(options: Options = {}) {
     invalidate: jest.fn(),
   };
 
+  const audit = { recordChange: jest.fn() };
+
   const service = new VaultRegistryAdminService(
     prisma as unknown as never,
     disclosures as unknown as never,
+    audit as unknown as never,
   );
 
-  return { service, prisma, disclosures, updates, updateManyCalls };
+  return { service, prisma, disclosures, audit, updates, updateManyCalls };
 }
 
 describe('VaultRegistryAdminService', () => {
@@ -130,6 +133,19 @@ describe('VaultRegistryAdminService', () => {
 
       expect(updates[0]).toEqual({ depositsEnabled: false });
       expect(updates[0]).not.toHaveProperty('isActive');
+    });
+
+    it('hands the before and after to the admin audit record', async () => {
+      const { service, audit } = createService({
+        vault: { id: VAULT_ID, isActive: true },
+      });
+
+      await service.update(VAULT_ID, { depositsEnabled: false });
+
+      expect(audit.recordChange).toHaveBeenCalledWith(
+        expect.objectContaining({ id: VAULT_ID, isActive: true }),
+        expect.objectContaining({ id: VAULT_ID, depositsEnabled: false }),
+      );
     });
 
     it('404s for a vault that does not exist', async () => {

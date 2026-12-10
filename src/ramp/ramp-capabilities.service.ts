@@ -10,6 +10,7 @@ import {
   RampDirection,
   type RampRouteConfig,
 } from '@prisma/client';
+import { AdminAuditService } from '../admin-audit/admin-audit.service';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import {
   RAMP_COUNTRIES,
@@ -84,7 +85,10 @@ function kycLevel(rail: RampRail): 'standard' | 'enhanced' {
  */
 @Injectable()
 export class RampCapabilitiesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AdminAuditService,
+  ) {}
 
   /** Todas as rotas configuradas, por país, com a disponibilidade da conta. */
   async listForUser(userId: string): Promise<RampCountryCapabilities[]> {
@@ -227,7 +231,7 @@ export class RampCapabilitiesService {
       }
     }
 
-    return this.prisma.rampRouteConfig.update({
+    const updated = await this.prisma.rampRouteConfig.update({
       where,
       data: {
         ...(dto.availability ? { availability: dto.availability } : {}),
@@ -239,7 +243,20 @@ export class RampCapabilitiesService {
         maxUsd,
       },
     });
+    this.audit.recordChange(routeSnapshot(current), routeSnapshot(updated));
+    return updated;
   }
+}
+
+/** O que a administração muda numa rota, para o antes e o depois do registro. */
+function routeSnapshot(route: RampRouteConfig) {
+  return {
+    availability: route.availability,
+    allowedUserIds: route.allowedUserIds,
+    minUsd: route.minUsd.toString(),
+    maxUsd: route.maxUsd.toString(),
+    estimatedArrivalMinutes: route.estimatedArrivalMinutes,
+  };
 }
 
 function parseDirection(raw: string): RampDirection {

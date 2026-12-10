@@ -3,6 +3,7 @@ import { RampService } from './ramp.service';
 import { RampKycService } from './kyc.service';
 import { RampController } from './ramp.controller';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
+import { RampTransactionsAdminController } from './ramp-transactions.admin.controller';
 import { RampCapabilitiesAdminController } from './ramp-capabilities.admin.controller';
 import { RampOrdersService } from './ramp-orders.service';
 import { RampOrdersController } from './ramp-orders.controller';
@@ -50,6 +51,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RampOrdersController,
     RampKycController,
     RampCapabilitiesAdminController,
+    RampTransactionsAdminController,
     EtherfuseController,
   ],
 })

@@ -33,11 +33,13 @@ export interface RampTransition {
   failureCode?: RampFailureCode | null;
   /** Aviso que trouxe a mudança (ramp_webhook_events.id). */
   webhookEventId?: string | null;
+  /** Ação de administração que trouxe a mudança (admin_actions.id). */
+  adminActionId?: string | null;
 }
 
 /**
  * Toda mudança de estado de depósito e saque passa por aqui: aviso,
- * sincronização, app e conciliação. Aplica a regra que impede o estado de
+ * sincronização, app, conciliação e conferência manual. Aplica a regra que impede o estado de
  * voltar atrás, grava o motivo da falha e a trilha na mesma transação do
  * banco, e manda a notificação de conclusão ou falha.
  */
@@ -140,6 +142,7 @@ export class RampTransitionsService {
             toStatus: change.status,
             source: change.source,
             webhookEventId: change.webhookEventId ?? null,
+            adminActionId: change.adminActionId ?? null,
           },
         });
         return true;

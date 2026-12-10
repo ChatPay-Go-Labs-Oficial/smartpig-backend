@@ -975,6 +975,139 @@ describe('RampOrdersService', () => {
     });
   });
 
+  describe('conferência manual', () => {
+    const DEPOSIT = {
+      id: 'dep_1',
+      userId: 'u1',
+      provider: 'blindpay',
+      status: RampStatus.AWAITING_PAYMENT,
+      blindpayPayinId: 'pi_1',
+      fiatCurrency: 'MXN',
+      paymentInstructions: null,
+    };
+    const WITHDRAWAL = {
+      id: 'saq_1',
+      userId: 'u1',
+      provider: 'blindpay',
+      status: RampStatus.PROCESSING,
+      blindpayPayoutId: 'po_1',
+      fiatCurrency: 'MXN',
+    };
+
+    it('depósito: aplica o que o provedor diz como MANUAL, ligado à ação', async () => {
+      const { service, provider, transitions, prisma } = createHarness();
+      prisma.onrampTransaction.findUnique.mockResolvedValue(DEPOSIT);
+      provider.getDeposit.mockResolvedValue({
+        status: RampStatus.COMPLETED,
+        instructions: null,
+        failureCode: null,
+      });
+
+      const result = await service.reconcileManually(
+        RampDirection.DEPOSIT,
+        'dep_1',
+        'act_1',
+      );
+
+      expect(transitions.deposit).toHaveBeenCalledWith(DEPOSIT, {
+        status: RampStatus.COMPLETED,
+        source: RampEventSource.MANUAL,
+        failureCode: null,
+        webhookEventId: undefined,
+        adminActionId: 'act_1',
+      });
+      expect(prisma.onrampTransaction.update).toHaveBeenCalledWith({
+        where: { id: 'dep_1' },
+        data: { reconciledAt: expect.any(Date) },
+      });
+      expect(result).toEqual({
+        direction: RampDirection.DEPOSIT,
+        id: 'dep_1',
+        provider: 'blindpay',
+        before: RampStatus.AWAITING_PAYMENT,
+        atProvider: RampStatus.COMPLETED,
+        after: RampStatus.COMPLETED,
+        changed: true,
+      });
+    });
+
+    it('estado final não volta atrás: mostra o do provedor ao lado do nosso', async () => {
+      const { service, provider, transitions, prisma } = createHarness();
+      const done = { ...WITHDRAWAL, status: RampStatus.COMPLETED };
+      prisma.offrampTransaction.findUnique.mockResolvedValue(done);
+      provider.getWithdrawal.mockResolvedValue({
+        status: RampStatus.PROCESSING,
+        estimatedArrival: null,
+        failureCode: null,
+      });
+      // A regra recusa a volta e devolve a operação como estava.
+      transitions.withdrawal.mockImplementation((txn) => Promise.resolve(txn));
+
+      const result = await service.reconcileManually(
+        RampDirection.WITHDRAW,
+        'saq_1',
+        'act_2',
+      );
+
+      expect(transitions.withdrawal).toHaveBeenCalledWith(done, {
+        status: RampStatus.PROCESSING,
+        source: RampEventSource.MANUAL,
+        failureCode: null,
+        adminActionId: 'act_2',
+      });
+      expect(result).toMatchObject({
+        before: RampStatus.COMPLETED,
+        atProvider: RampStatus.PROCESSING,
+        after: RampStatus.COMPLETED,
+        changed: false,
+      });
+    });
+
+    it('operação que não existe: 404, sem consultar o provedor', async () => {
+      const { service, provider } = createHarness();
+
+      const { status, body } = await bodyOf(
+        service.reconcileManually(RampDirection.DEPOSIT, 'nada', 'act_1'),
+      );
+
+      expect(status).toBe(404);
+      expect(body.code).toBe('RAMP_TRANSACTION_NOT_FOUND');
+      expect(provider.getDeposit).not.toHaveBeenCalled();
+    });
+
+    it('saque que não chegou ao provedor: 409, nada muda', async () => {
+      const { service, provider, transitions, prisma } = createHarness();
+      prisma.offrampTransaction.findUnique.mockResolvedValue({
+        ...WITHDRAWAL,
+        status: RampStatus.DELEGATION_NEEDED,
+        blindpayPayoutId: null,
+      });
+
+      const { status, body } = await bodyOf(
+        service.reconcileManually(RampDirection.WITHDRAW, 'saq_1', 'act_1'),
+      );
+
+      expect(status).toBe(409);
+      expect(body.code).toBe('RAMP_NOT_AT_PROVIDER');
+      expect(provider.getWithdrawal).not.toHaveBeenCalled();
+      expect(transitions.withdrawal).not.toHaveBeenCalled();
+      expect(prisma.offrampTransaction.update).not.toHaveBeenCalled();
+    });
+
+    it('falha do provedor sai traduzida e não marca a conferência', async () => {
+      const { service, provider, prisma } = createHarness();
+      prisma.onrampTransaction.findUnique.mockResolvedValue(DEPOSIT);
+      const translated = new HttpException('parceiro fora', 502);
+      provider.getDeposit.mockRejectedValue(new Error('timeout'));
+      provider.translateError.mockReturnValue(translated);
+
+      await expect(
+        service.reconcileManually(RampDirection.DEPOSIT, 'dep_1', 'act_1'),
+      ).rejects.toBe(translated);
+      expect(prisma.onrampTransaction.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Etherfuse no México', () => {
     const BANK = {
       id: 'ba1',

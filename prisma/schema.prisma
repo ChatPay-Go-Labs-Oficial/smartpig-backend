@@ -70,12 +70,20 @@ enum RampAvailability {
   RESTRICTED
 }
 
-/// Quem mudou o estado de um depósito ou saque.
+/// Quem mudou o estado de um depósito ou saque. MANUAL: a conferência pedida
+/// pelo time na rota de administração, ligada ao registro da ação.
 enum RampEventSource {
   WEBHOOK
   SYNC
   APP
   RECONCILIATION
+  MANUAL
+}
+
+/// Resultado de uma ação de administração.
+enum AdminActionOutcome {
+  OK
+  ERROR
 }
 
 enum EtherfuseKycStatus {
@@ -1150,6 +1158,9 @@ model RampStatusEvent {
   source         RampEventSource
   /// Aviso que trouxe a mudança (ramp_webhook_events.id), quando veio de aviso.
   webhookEventId String?
+  /// Ação de administração que trouxe a mudança (admin_actions.id), na
+  /// conferência manual.
+  adminActionId  String?
   createdAt      DateTime        @default(now())
 
   @@index([direction, transactionId, createdAt])
@@ -1572,4 +1583,37 @@ model Notification {
   @@index([status, createdAt])
   @@index([userId])
   @@map("notifications")
+}
+
+/// Ações feitas pelas rotas de administração que mudam algo: quem, quando, o
+/// pedido e o resultado. Gravada antes da ação e completada depois; sem o
+/// registro, a ação não acontece. Leituras não entram.
+model AdminAction {
+  id           String              @id @default(cuid())
+  /// Quem fez, pelo cabeçalho x-admin-actor. Declarado: a chave é uma só.
+  actor        String
+  method       String
+  /// Rota no molde, com os parâmetros (ex.: /admin/vaults/:id).
+  route        String
+  /// Valores dos parâmetros da rota, juntos (ex.: BR/deposit/blindpay).
+  target       String?
+  params       Json?
+  /// Corpo do pedido, sem segredos e com tamanho limitado.
+  body         Json?
+  /// Vazio enquanto a ação não terminou, ou se o servidor caiu no meio.
+  outcome      AdminActionOutcome?
+  errorStatus  Int?
+  errorCode    String?
+  errorMessage String?
+  /// Antes e depois, onde a ação muda um estado (configuração por país,
+  /// porquinho).
+  before       Json?
+  after        Json?
+  createdAt    DateTime            @default(now())
+  finishedAt   DateTime?
+
+  @@index([createdAt])
+  @@index([route, createdAt])
+  @@index([target])
+  @@map("admin_actions")
 }
