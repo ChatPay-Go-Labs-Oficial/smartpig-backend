@@ -179,6 +179,8 @@ function createHarness() {
     getDeposit: jest.fn(),
     getWithdrawal: jest.fn(),
     trustlineXdrIfMissing: jest.fn(),
+    findDeposit: jest.fn().mockResolvedValue(null),
+    findWithdrawalRef: jest.fn().mockResolvedValue(null),
     translateError: jest.fn((err: unknown) => err),
   };
   const etherfuse = {
@@ -654,7 +656,40 @@ describe('RampOrdersService', () => {
       expect(prisma.onrampTransaction.create).not.toHaveBeenCalled();
     });
 
-    it('sem depósito gravado (resposta perdida): 409 para fazer outra cotação', async () => {
+    it('resposta perdida: o depósito é achado no provedor pela cotação e gravado', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.createDeposit.mockRejectedValue(used());
+      prisma.onrampTransaction.findUnique.mockResolvedValue(null);
+      const instructions = { method: 'spei', clabe: '0123' };
+      provider.findDeposit.mockResolvedValue({
+        depositRef: 'pi_9',
+        status: RampStatus.AWAITING_PAYMENT,
+        instructions,
+        pixCode: null,
+      });
+
+      const deposit = await service.createDeposit('u1', 'rq_1');
+
+      expect(provider.findDeposit).toHaveBeenCalledWith({
+        rail: expect.objectContaining({ country: 'MX' }),
+        quoteRef: 'qu_provedor',
+        customerRef: 'bp_r1',
+      });
+      expect(prisma.onrampTransaction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          blindpayPayinId: 'pi_9',
+          blindpayQuoteId: 'qu_provedor',
+          rampQuoteId: 'rq_1',
+          paymentInstructions: instructions,
+          status: RampStatus.AWAITING_PAYMENT,
+        }),
+      });
+      expect(deposit.id).toBe('dep_1');
+    });
+
+    it('nem gravado nem achado no provedor: 409 para fazer outra cotação', async () => {
       const { service, prisma, provider } = createHarness();
       prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
       prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
@@ -666,6 +701,7 @@ describe('RampOrdersService', () => {
       });
       // A primeira leitura (antes) e as quatro de espera.
       expect(prisma.onrampTransaction.findUnique).toHaveBeenCalledTimes(5);
+      expect(provider.findDeposit).toHaveBeenCalledTimes(1);
       expect(prisma.onrampTransaction.create).not.toHaveBeenCalled();
     });
   });
@@ -1063,6 +1099,109 @@ describe('RampOrdersService', () => {
         status: RampStatus.REFUNDED,
         source: RampEventSource.RECONCILIATION,
         failureCode: 'BANK_TRANSFER_FAILED',
+      });
+    });
+
+    describe('saque que saiu da carteira sem o id da BlindPay', () => {
+      const LOST = {
+        ...WITHDRAWAL,
+        blindpayPayoutId: null,
+        receiverId: 'rcv_1',
+        blindpayQuoteId: 'qu_1',
+        signedDelegationHash: 'assinada',
+      };
+
+      it('é achado pela cotação, recebe o id e é conferido', async () => {
+        const { service, provider, transitions, prisma } = createHarness();
+        prisma.blindPayReceiver.findUnique.mockResolvedValue({
+          blindpayReceiverId: 're_1',
+        });
+        provider.findWithdrawalRef.mockResolvedValue('po_9');
+        provider.getWithdrawal.mockResolvedValue({
+          status: RampStatus.COMPLETED,
+          estimatedArrival: null,
+          failureCode: null,
+        });
+
+        await service.reconcileWithdrawal(LOST as any);
+
+        expect(prisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
+          where: { id: 'rcv_1' },
+          select: { blindpayReceiverId: true },
+        });
+        expect(provider.findWithdrawalRef).toHaveBeenCalledWith({
+          quoteRef: 'qu_1',
+          customerRef: 're_1',
+        });
+        expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+          where: { id: 'saq_1', blindpayPayoutId: null },
+          data: { blindpayPayoutId: 'po_9' },
+        });
+        expect(provider.getWithdrawal).toHaveBeenCalledWith({
+          withdrawalRef: 'po_9',
+        });
+        expect(transitions.withdrawal).toHaveBeenCalledWith(LOST, {
+          status: RampStatus.COMPLETED,
+          source: RampEventSource.RECONCILIATION,
+          failureCode: null,
+        });
+      });
+
+      it('não achado na BlindPay: nada muda', async () => {
+        const { service, provider, transitions, prisma } = createHarness();
+        prisma.blindPayReceiver.findUnique.mockResolvedValue({
+          blindpayReceiverId: 're_1',
+        });
+
+        await service.reconcileWithdrawal(LOST as any);
+
+        expect(provider.findWithdrawalRef).toHaveBeenCalled();
+        expect(prisma.offrampTransaction.updateMany).not.toHaveBeenCalled();
+        expect(provider.getWithdrawal).not.toHaveBeenCalled();
+        expect(transitions.withdrawal).not.toHaveBeenCalled();
+      });
+
+      it('sem o envio marcado, nem procura', async () => {
+        const { service, provider } = createHarness();
+
+        await service.reconcileWithdrawal({
+          ...LOST,
+          signedDelegationHash: null,
+        } as any);
+
+        expect(provider.findWithdrawalRef).not.toHaveBeenCalled();
+      });
+
+      it('na conferência manual, sai do "não chegou ao provedor"', async () => {
+        const { service, provider, transitions, prisma } = createHarness();
+        prisma.offrampTransaction.findUnique.mockResolvedValue(LOST);
+        prisma.blindPayReceiver.findUnique.mockResolvedValue({
+          blindpayReceiverId: 're_1',
+        });
+        provider.findWithdrawalRef.mockResolvedValue('po_9');
+        provider.getWithdrawal.mockResolvedValue({
+          status: RampStatus.COMPLETED,
+          estimatedArrival: null,
+          failureCode: null,
+        });
+
+        const result = await service.reconcileManually(
+          RampDirection.WITHDRAW,
+          'saq_1',
+          'act_3',
+        );
+
+        expect(transitions.withdrawal).toHaveBeenCalledWith(LOST, {
+          status: RampStatus.COMPLETED,
+          source: RampEventSource.MANUAL,
+          failureCode: null,
+          adminActionId: 'act_3',
+        });
+        expect(result).toMatchObject({
+          atProvider: RampStatus.COMPLETED,
+          after: RampStatus.COMPLETED,
+          changed: true,
+        });
       });
     });
 

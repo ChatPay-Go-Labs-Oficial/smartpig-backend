@@ -142,6 +142,29 @@ describe('RampController — avisos da BlindPay', () => {
     expect(kycService.applyWebhookStatus).not.toHaveBeenCalled();
   });
 
+  it('cadastro: a situação é lida na BlindPay, pelo id do aviso', async () => {
+    const { kycService, webhookEvents, deliver } = harness();
+
+    await deliver({
+      webhook_event: 'customer.update',
+      id: 're_1',
+      kyc_status: 'verifying',
+    });
+
+    expect(kycService.applyWebhookStatus).toHaveBeenCalledWith('re_1');
+    expect(webhookEvents.markProcessed).toHaveBeenCalled();
+  });
+
+  it('cadastro sem leitura na BlindPay não marca o aviso como processado', async () => {
+    const { kycService, webhookEvents, deliver } = harness();
+    kycService.applyWebhookStatus.mockRejectedValue(new Error('timeout'));
+
+    await expect(
+      deliver({ webhook_event: 'customer.update', id: 're_1' }),
+    ).rejects.toThrow('timeout');
+    expect(webhookEvents.markProcessed).not.toHaveBeenCalled();
+  });
+
   it('falha no meio não marca o aviso como processado', async () => {
     const { rampService, webhookEvents, deliver } = harness();
     rampService.handlePayoutWebhook.mockRejectedValue(new Error('banco fora'));

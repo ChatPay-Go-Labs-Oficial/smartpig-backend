@@ -39,6 +39,9 @@ import {
  */
 const SELF_CUSTODY_DEFAULT = true;
 
+/** Itens por página nas listagens (a BlindPay aceita 10, 50, 100, 200...). */
+const LIST_LIMIT = 100;
+
 function getErrorMessage(error: unknown): string | undefined {
   if (error instanceof Error) return error.message;
   if (typeof error !== 'object' || error === null || !('message' in error)) {
@@ -510,6 +513,22 @@ export class BlindPayService implements OnModuleInit {
     }
   }
 
+  /**
+   * Saques de um cliente, do mais novo ao mais antigo (uma página). A
+   * BlindPay filtra por cliente, não por cotação.
+   */
+  async listPayouts(customerId: string): Promise<BlindPayPayout[]> {
+    try {
+      const { data } = await this.http.get<{ data?: BlindPayPayout[] }>(
+        `/instances/${this.instanceId}/payouts`,
+        { params: { customer_id: customerId, limit: LIST_LIMIT } },
+      );
+      return data.data ?? [];
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
   // ─── Payin Quotes ──────────────────────────────────────────────────────────
 
   async createPayinQuote(
@@ -546,6 +565,19 @@ export class BlindPayService implements OnModuleInit {
         `/instances/${this.instanceId}/payins/${payinId}`,
       );
       return data;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
+  /** Depósitos de um cliente, do mais novo ao mais antigo (uma página). */
+  async listPayins(customerId: string): Promise<BlindPayPayin[]> {
+    try {
+      const { data } = await this.http.get<{ data?: BlindPayPayin[] }>(
+        `/instances/${this.instanceId}/payins`,
+        { params: { customer_id: customerId, limit: LIST_LIMIT } },
+      );
+      return data.data ?? [];
     } catch (err) {
       mapBlindPayError(err);
     }

@@ -209,3 +209,29 @@ describe('BlindPayService.presignFile', () => {
     );
   });
 });
+
+describe('BlindPayService: saques e depósitos de um cliente', () => {
+  it('lista os saques pelo cliente, uma página de 100', async () => {
+    const { service, http } = createService();
+    http.get = jest
+      .fn()
+      .mockResolvedValue({ data: { data: [{ id: 'po_1' }], pagination: {} } });
+
+    await expect(service.listPayouts(RECEIVER)).resolves.toEqual([
+      { id: 'po_1' },
+    ]);
+    expect(http.get).toHaveBeenCalledWith(`/instances/${INSTANCE}/payouts`, {
+      params: { customer_id: RECEIVER, limit: 100 },
+    });
+  });
+
+  it('lista os depósitos pelo cliente; sem página, lista vazia', async () => {
+    const { service, http } = createService();
+    http.get = jest.fn().mockResolvedValue({ data: {} });
+
+    await expect(service.listPayins(RECEIVER)).resolves.toEqual([]);
+    expect(http.get).toHaveBeenCalledWith(`/instances/${INSTANCE}/payins`, {
+      params: { customer_id: RECEIVER, limit: 100 },
+    });
+  });
+});

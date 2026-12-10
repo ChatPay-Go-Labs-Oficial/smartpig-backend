@@ -13,6 +13,10 @@ import {
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
+import {
+  BlindPayUpstreamError,
+  type BlindPayErrorBody,
+} from '../blindpay/blindpay.errors';
 import type {
   BlindPayAnalyzeType,
   BlindPayRfi,
@@ -90,12 +94,11 @@ const FILE_FIELD: Record<KycFileItem, keyof BlindPayReceiver> = {
   source_of_funds: 'source_of_funds_doc_file',
 };
 
-/** O que o aviso de mudança de situação já tem em mãos, para não buscar de novo. */
+/** O que a consulta à BlindPay leu: o cadastro e, se aberto, o pedido. */
 interface TransitionContext {
   warnings: unknown;
-  remote?: BlindPayReceiver | null;
-  /** `undefined`: não buscado ainda. */
-  rfi?: BlindPayRfi | null;
+  remote: BlindPayReceiver;
+  rfi: BlindPayRfi | null;
 }
 
 interface ReceiverRef {
@@ -244,21 +247,16 @@ export class RampKycService {
     });
   }
 
-  /** Aplica ao banco um `kyc_status` vindo do webhook, achando o receiver pelo id da BlindPay. */
-  async applyWebhookStatus(
-    blindpayReceiverId: string,
-    rawStatus: string | undefined,
-    warnings: unknown,
-  ): Promise<void> {
+  /**
+   * Aviso de cadastro (`customer.*`), achando o cadastro pelo id da BlindPay.
+   * A situação vem da BlindPay na hora, não do corpo do aviso: uma entrega
+   * repetida e antiga, chegando depois de uma mais nova, voltaria a situação.
+   * Sem conseguir ler, o erro sobe e a BlindPay entrega o aviso de novo.
+   * Cliente que não existe mais lá (conta excluída) não tem o que mudar.
+   */
+  async applyWebhookStatus(blindpayReceiverId: string): Promise<void> {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: { blindpayReceiverId },
-      select: {
-        id: true,
-        userId: true,
-        blindpayReceiverId: true,
-        country: true,
-        kycStatus: true,
-      },
     });
     if (!receiver) {
       // Customer criado fora do app, ou já arquivado por um reenvio. Nada a fazer.
@@ -267,19 +265,14 @@ export class RampKycService {
       );
       return;
     }
-
-    const kycStatus = this.mapStatus(rawStatus);
-    await this.persistStatus(receiver.id, receiver.userId, {
-      kycStatus,
-      warnings,
-      rejectionReason:
-        kycStatus === BlindPayKycStatus.REJECTED
-          ? this.extractReason(warnings)
-          : null,
-    });
-    await this.notifyKycTransition(receiver, receiver.kycStatus, kycStatus, {
-      warnings,
-    });
+    try {
+      await this.refreshStatus(receiver);
+    } catch (err) {
+      if (!isCustomerGone(err)) throw err;
+      this.logger.warn(
+        `Webhook customer.* para cliente que não existe mais na BlindPay: ${blindpayReceiverId}`,
+      );
+    }
   }
 
   /**
@@ -319,16 +312,11 @@ export class RampKycService {
         );
         return;
       }
-      const needsDocName =
-        rejection.fixes.length === 1 && rejection.fixes[0].item === 'document';
-      const remote =
-        ctx.remote ??
-        (needsDocName ? await this.fetchReceiverQuietly(bpId) : null);
       await this.notifyKyc(
         receiver,
         'KYC_ACTION_REQUIRED',
         `kyc:${bpId}:${next}`,
-        { fixes: rejection.fixes, docType: remote?.id_doc_type ?? null },
+        { fixes: rejection.fixes, docType: ctx.remote.id_doc_type ?? null },
       );
       return;
     }
@@ -337,18 +325,7 @@ export class RampKycService {
       RFI_STATUSES.includes(next) &&
       !(previous && RFI_STATUSES.includes(previous))
     ) {
-      let rfi = ctx.rfi;
-      if (rfi === undefined) {
-        try {
-          rfi = await this.blindpay.getRfi(bpId);
-          await this.saveRfiDeadline(receiver.id, rfi);
-        } catch (err) {
-          this.logger.warn(
-            `Pedido de informação de ${bpId} não lido: ${errorMessage(err)}`,
-          );
-          rfi = null;
-        }
-      }
+      const rfi = ctx.rfi;
       await this.notifyKyc(
         receiver,
         'KYC_INFO_REQUESTED',
@@ -379,20 +356,6 @@ export class RampKycService {
       data: { blindpayReceiverId: receiver.blindpayReceiverId },
       localized: (language) => kycNotificationCopy(type, input, language),
     });
-  }
-
-  /** O nome do documento no aviso é um detalhe: sem ele, "do documento". */
-  private async fetchReceiverQuietly(
-    blindpayReceiverId: string,
-  ): Promise<BlindPayReceiver | null> {
-    try {
-      return await this.blindpay.getReceiver(blindpayReceiverId);
-    } catch (err) {
-      this.logger.warn(
-        `Cadastro ${blindpayReceiverId} não lido para o aviso: ${errorMessage(err)}`,
-      );
-      return null;
-    }
   }
 
   private async saveRfiDeadline(
@@ -860,5 +823,15 @@ export function isReminderTime(
   return (
     localDate(now, timeZone) === reminderDay &&
     localHour(now, timeZone) >= REMINDER_HOUR
+  );
+}
+
+/** A BlindPay diz que o cliente não existe. */
+function isCustomerGone(err: unknown): boolean {
+  if (!(err instanceof BlindPayUpstreamError)) return false;
+  const body = err.getResponse() as BlindPayErrorBody;
+  return (
+    body.code === 'BLINDPAY_NOT_FOUND' ||
+    body.upstreamCode === 'CUSTOMERS_NOT_FOUND'
   );
 }

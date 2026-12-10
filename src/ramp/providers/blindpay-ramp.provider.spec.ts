@@ -23,6 +23,8 @@ function createHarness(network: 'testnet' | 'mainnet' = 'testnet') {
     createPayinStellar: jest.fn(),
     getPayin: jest.fn(),
     getPayout: jest.fn(),
+    listPayins: jest.fn().mockResolvedValue([]),
+    listPayouts: jest.fn().mockResolvedValue([]),
     createAssetTrustline: jest.fn().mockResolvedValue('TRUSTLINE_XDR'),
     prepareStellarDelegation: jest.fn(),
   };
@@ -110,6 +112,67 @@ describe('BlindPayRampProvider', () => {
       instructions: { method: 'spei', clabe: '646180000000000000' },
       pixCode: null,
     });
+  });
+
+  it('depósito da cotação, achado entre os do cliente, na forma da criação', async () => {
+    const { provider, blindpay } = createHarness();
+    blindpay.listPayins.mockResolvedValue([
+      { id: 'pi_outro', payin_quote_id: 'qu_outra' },
+      { id: 'pi_1', payin_quote_id: 'qu_payin' },
+    ]);
+    blindpay.getPayin.mockResolvedValue({
+      id: 'pi_1',
+      status: 'processing',
+      tracking_payment: { step: 'on_hold' },
+      clabe: '646180000000000000',
+    });
+
+    const found = await provider.findDeposit({
+      rail: RAMP_RAILS.MX,
+      quoteRef: 'qu_payin',
+      customerRef: 're_1',
+    });
+
+    expect(blindpay.listPayins).toHaveBeenCalledWith('re_1');
+    expect(blindpay.getPayin).toHaveBeenCalledWith('pi_1');
+    expect(found).toEqual({
+      depositRef: 'pi_1',
+      status: RampStatus.AWAITING_PAYMENT,
+      instructions: { method: 'spei', clabe: '646180000000000000' },
+      pixCode: null,
+    });
+  });
+
+  it('cotação sem depósito no cliente: nada achado', async () => {
+    const { provider, blindpay } = createHarness();
+    blindpay.listPayins.mockResolvedValue([
+      { id: 'pi_outro', payin_quote_id: 'qu_outra' },
+    ]);
+
+    await expect(
+      provider.findDeposit({
+        rail: RAMP_RAILS.MX,
+        quoteRef: 'qu_payin',
+        customerRef: 're_1',
+      }),
+    ).resolves.toBeNull();
+    expect(blindpay.getPayin).not.toHaveBeenCalled();
+  });
+
+  it('saque da cotação, achado entre os do cliente', async () => {
+    const { provider, blindpay } = createHarness();
+    blindpay.listPayouts.mockResolvedValue([
+      { id: 'po_outro', quote_id: 'qu_outra' },
+      { id: 'po_1', quote_id: 'qu_saque' },
+    ]);
+
+    await expect(
+      provider.findWithdrawalRef({ quoteRef: 'qu_saque', customerRef: 're_1' }),
+    ).resolves.toBe('po_1');
+    await expect(
+      provider.findWithdrawalRef({ quoteRef: 'qu_nada', customerRef: 're_1' }),
+    ).resolves.toBeNull();
+    expect(blindpay.listPayouts).toHaveBeenCalledWith('re_1');
   });
 
   it('saque devolve a previsão de chegada e o estorno como estornado', async () => {
