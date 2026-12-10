@@ -17,9 +17,14 @@ import { RampTransitionsService } from './ramp-transitions.service';
 import { BlindPayUpstreamError } from '../blindpay/blindpay.errors';
 
 const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
-// Rota liberada por padrão; os testes de rota desligada trocam por um erro.
+// Rota liberada por padrão, com limites largos; os testes de rota desligada
+// trocam por um erro, e os de limite, por uma rota apertada.
+const OPEN_ROUTE = {
+  minUsd: new Prisma.Decimal(0),
+  maxUsd: new Prisma.Decimal(1_000_000_000),
+};
 const mockCapabilities = {
-  assertAvailable: jest.fn().mockResolvedValue(undefined),
+  assertAvailable: jest.fn().mockResolvedValue(OPEN_ROUTE),
 };
 
 const mockBlindPayService = {
@@ -548,6 +553,113 @@ describe('RampService', () => {
     });
   });
 
+  describe('rotas de hoje: limites da rota e só a BlindPay', () => {
+    const TIGHT = {
+      minUsd: new Prisma.Decimal(10),
+      maxUsd: new Prisma.Decimal(10_000),
+    };
+    const pixAccount = {
+      id: 'ba1',
+      blindpayBankAccountId: 'bp_ba1',
+      type: 'pix',
+    };
+
+    afterEach(() => {
+      mockCapabilities.assertAvailable.mockResolvedValue(OPEN_ROUTE);
+    });
+
+    it('saque abaixo do mínimo da rota: 400, sem cotação', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
+      mockPrisma.blindPayBankAccount.findFirst.mockResolvedValue(pixAccount);
+      mockCapabilities.assertAvailable.mockResolvedValue(TIGHT);
+
+      await expect(
+        service.createOfframp({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          senderWalletAddress: 'GABC',
+          amountUsdc: 5_000_000,
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'RAMP_AMOUNT_BELOW_MIN' },
+      });
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
+    });
+
+    it('cotação de saque acima do máximo da rota: 400, sem cotação', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
+      mockPrisma.blindPayBankAccount.findFirst.mockResolvedValue(pixAccount);
+      mockCapabilities.assertAvailable.mockResolvedValue(TIGHT);
+
+      await expect(
+        service.getOfframpQuote({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          amountUsdc: 20_000_000_000,
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'RAMP_AMOUNT_ABOVE_MAX' },
+      });
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
+    });
+
+    it('depósito acima do máximo da rota: 400, nada criado na BlindPay', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'r1',
+        country: 'BR',
+      });
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValue({
+        id: 'w1',
+        blindpayWalletId: 'bw_1',
+      });
+      mockCapabilities.assertAvailable.mockResolvedValue(TIGHT);
+      // US$ 15.000 em dólar digital.
+      mockBlindPayService.createPayinQuote.mockResolvedValue({
+        id: 'pq_1',
+        receiver_amount: 1_500_000,
+        sender_amount: 8_000_000,
+      });
+
+      await expect(
+        service.createOnramp({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountFiat: 8_000_000,
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'RAMP_AMOUNT_ABOVE_MAX' },
+      });
+      expect(mockBlindPayService.createPayinStellar).not.toHaveBeenCalled();
+    });
+
+    it('renovar a autorização só acha saque da BlindPay', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.refreshOfframpDelegation('of1', 'u1'),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockPrisma.offrampTransaction.findFirst).toHaveBeenCalledWith({
+        where: { id: 'of1', userId: 'u1', provider: 'blindpay' },
+      });
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
+    });
+
+    it('enviar a assinatura só acha saque da BlindPay', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.submitOfframp('of1', 'u1', {
+          userId: 'u1',
+          signedDelegationHash: 'assinada',
+        }),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockPrisma.offrampTransaction.findFirst).toHaveBeenCalledWith({
+        where: { id: 'of1', userId: 'u1', provider: 'blindpay' },
+      });
+      expect(mockBlindPayService.createPayoutStellar).not.toHaveBeenCalled();
+    });
+  });
+
   describe('rota de rampa desligada', () => {
     const unavailable = () =>
       new ForbiddenException({
@@ -557,7 +669,7 @@ describe('RampService', () => {
       });
 
     afterEach(() => {
-      mockCapabilities.assertAvailable.mockResolvedValue(undefined);
+      mockCapabilities.assertAvailable.mockResolvedValue(OPEN_ROUTE);
     });
 
     it('createOnramp confere o depósito no país do receiver e não chama a BlindPay', async () => {
@@ -1151,6 +1263,18 @@ describe('RampService', () => {
           blindpayPayoutId: 'po_1',
         }),
       });
+    });
+
+    it('sem conseguir ler o saque na BlindPay, o aviso volta com erro', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue(null);
+      const down = new Error('timeout');
+      mockBlindPayService.getPayout.mockRejectedValue(down);
+
+      // O aviso não fica como processado e a BlindPay entrega de novo.
+      await expect(
+        service.handlePayoutWebhook('po_1', 'completed'),
+      ).rejects.toBe(down);
+      expect(mockPrisma.offrampTransaction.updateMany).not.toHaveBeenCalled();
     });
 
     it('updates offramp transaction status to FAILED', async () => {
@@ -2134,7 +2258,10 @@ describe('RampService', () => {
         blindpayWalletId: 'bw_1',
         address: 'GABC',
       });
-      mockBlindPayService.createPayinQuote.mockResolvedValue({ id: 'pq_1' });
+      mockBlindPayService.createPayinQuote.mockResolvedValue({
+        id: 'pq_1',
+        receiver_amount: 190,
+      });
 
       await service.getOnrampQuote({
         userId: 'u1',

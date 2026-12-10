@@ -174,6 +174,14 @@ export class RampReconciliationJob {
             OR: [
               { blindpayPayoutId: { not: null } },
               { etherfuseOrderId: { not: null } },
+              // Saiu da carteira sem o id da BlindPay: a conferência o acha
+              // pela cotação.
+              {
+                provider: 'blindpay',
+                blindpayQuoteId: { not: null },
+                signedDelegationHash: { not: null },
+                status: { in: MOVING },
+              },
             ],
           },
         ],

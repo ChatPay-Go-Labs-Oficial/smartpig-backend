@@ -29,7 +29,10 @@ import {
   RampEventSource,
   RampStatus,
 } from '@prisma/client';
-import { RampCapabilitiesService } from './ramp-capabilities.service';
+import {
+  RampCapabilitiesService,
+  assertRouteLimits,
+} from './ramp-capabilities.service';
 import { legacyReceiverWhere, receiverWhere } from './kyc-receiver';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 import {
@@ -58,6 +61,12 @@ import {
   rowCurrency,
   type PaymentInstructions,
 } from './ramp-rail-validation';
+
+/**
+ * As rotas de hoje só atendem a BlindPay: um depósito ou saque de outro
+ * provedor não é achado por elas.
+ */
+const LEGACY_PROVIDER = 'blindpay';
 
 @Injectable()
 export class RampService {
@@ -313,7 +322,7 @@ export class RampService {
       select: { id: true, country: true },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
-    await this.capabilities.assertAvailable(
+    const route = await this.capabilities.assertAvailable(
       dto.userId,
       receiver.country,
       RampDirection.DEPOSIT,
@@ -326,11 +335,13 @@ export class RampService {
     });
     if (!wallet) throw new NotFoundException('Blockchain wallet not found');
 
-    return this.provider.payinQuoteForDto(
+    const quote = await this.provider.payinQuoteForDto(
       getRampRail(receiver.country),
       dto,
       wallet.blindpayWalletId,
     );
+    assertRouteLimits(route, quote.receiver_amount);
+    return quote;
   }
 
   // ─── On-ramp: Create ───────────────────────────────────────────────────────
@@ -340,7 +351,7 @@ export class RampService {
       where: await legacyReceiverWhere(this.prisma, dto.userId),
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
-    await this.capabilities.assertAvailable(
+    const route = await this.capabilities.assertAvailable(
       dto.userId,
       receiver.country,
       RampDirection.DEPOSIT,
@@ -359,6 +370,7 @@ export class RampService {
       dto,
       wallet.blindpayWalletId,
     );
+    assertRouteLimits(route, quote.receiver_amount);
 
     // Create payin
     const payin = await this.blindpay.createPayinStellar({
@@ -481,7 +493,7 @@ export class RampService {
 
   async getOnramp(id: string, userId: string) {
     const txn = await this.prisma.onrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('On-ramp transaction not found');
     return txn;
@@ -493,7 +505,7 @@ export class RampService {
    */
   async syncOnrampFromBlindPay(id: string, userId: string) {
     const txn = await this.prisma.onrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('On-ramp transaction not found');
     if (!txn.blindpayPayinId) {
@@ -541,15 +553,17 @@ export class RampService {
       where: { id: dto.bankAccountId, receiverId: receiver.id },
     });
     if (!bankAccount) throw new NotFoundException('Bank account not found');
-    await this.capabilities.assertAvailable(
+    const route = await this.capabilities.assertAvailable(
       dto.userId,
       railForBankAccountType(bankAccount.type).country,
       RampDirection.WITHDRAW,
     );
+    const usdCents = this.provider.microUsdcToCents(dto.amountUsdc);
+    assertRouteLimits(route, usdCents);
 
     return this.provider.payoutQuote(
       bankAccount.blindpayBankAccountId,
-      this.provider.microUsdcToCents(dto.amountUsdc),
+      usdCents,
       dto.coverFees ?? false,
     );
   }
@@ -569,17 +583,19 @@ export class RampService {
 
     // A moeda do payout é a da conta de destino (a BlindPay infere pela conta).
     const payoutRail = railForBankAccountType(bankAccount.type);
-    await this.capabilities.assertAvailable(
+    const route = await this.capabilities.assertAvailable(
       dto.userId,
       payoutRail.country,
       RampDirection.WITHDRAW,
     );
     const fiatCurrency = payoutRail.currency;
+    const usdCents = this.provider.microUsdcToCents(dto.amountUsdc);
+    assertRouteLimits(route, usdCents);
 
     // Create quote
     const quote = await this.provider.payoutQuote(
       bankAccount.blindpayBankAccountId,
-      this.provider.microUsdcToCents(dto.amountUsdc),
+      usdCents,
       dto.coverFees ?? false,
     );
 
@@ -634,7 +650,7 @@ export class RampService {
 
   async refreshOfframpDelegation(id: string, userId: string) {
     const txn = await this.prisma.offrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('Off-ramp transaction not found');
     if (txn.status !== RampStatus.DELEGATION_NEEDED) {
@@ -695,7 +711,7 @@ export class RampService {
 
   async submitOfframp(id: string, userId: string, dto: SubmitOfframpDto) {
     const txn = await this.prisma.offrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('Off-ramp transaction not found');
     if (txn.status !== RampStatus.DELEGATION_NEEDED) {
@@ -775,7 +791,7 @@ export class RampService {
 
   async getOfframp(id: string, userId: string) {
     const txn = await this.prisma.offrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('Off-ramp transaction not found');
     return txn;
@@ -787,7 +803,7 @@ export class RampService {
    */
   async syncOfframpFromBlindPay(id: string, userId: string) {
     const txn = await this.prisma.offrampTransaction.findFirst({
-      where: { id, userId },
+      where: { id, userId, provider: LEGACY_PROVIDER },
     });
     if (!txn) throw new NotFoundException('Off-ramp transaction not found');
     if (!txn.blindpayPayoutId) {
@@ -913,17 +929,11 @@ export class RampService {
   /**
    * Saque criado na BlindPay sem a resposta gravada aqui (ela não respondeu,
    * ou o processo caiu logo depois): a cotação, que vale um saque só, o acha.
+   * Sem conseguir ler o saque, o erro sobe: o aviso não fica como processado
+   * e a BlindPay entrega de novo.
    */
   private async offrampByPayoutQuote(payoutId: string) {
-    let quoteId: string;
-    try {
-      quoteId = (await this.blindpay.getPayout(payoutId)).quote_id;
-    } catch (err) {
-      this.logger.warn(
-        `Webhook: payout ${payoutId} not readable at BlindPay: ${String(err)}`,
-      );
-      return null;
-    }
+    const quoteId = (await this.blindpay.getPayout(payoutId)).quote_id;
     if (!quoteId) return null;
     const txn = await this.prisma.offrampTransaction.findFirst({
       where: { blindpayQuoteId: quoteId, blindpayPayoutId: null },
