@@ -104,7 +104,7 @@ export function sendAddressProofWithDocument(
 function fixOf(type: string): KycFix | null {
   switch (type) {
     case 'personalData':
-      // No México, é o RFC que não confere com o nome na Receita (SAT).
+      // No México, é o nome ou o RFC que não confere com o SAT.
       return { item: 'taxId', reason: 'taxId' };
     case 'identityDocument':
       return { item: 'document', reason: 'resend', sides: 'both' };
@@ -161,7 +161,8 @@ export function etherfuseSituation(
   if (toFix.length > 0 || (account.needsWork && !staleNeedsWork)) {
     const fixes = toFix
       .map((r) => fixOf(r.type))
-      .filter((f): f is KycFix => f !== null);
+      .filter((f): f is KycFix => f !== null)
+      .map((f) => (f.item === 'taxId' ? withSent(f, account) : f));
     return {
       ...situation,
       status: 'rejected',
@@ -183,12 +184,50 @@ export function etherfuseSituation(
   return { ...situation, status: 'in_review' };
 }
 
+/** O nome e o RFC enviados, para a tela de correção. */
+function withSent(fix: KycFix, account: EtherfuseAccount): KycFix {
+  if (!account.taxId || !account.firstName || !account.lastName) return fix;
+  return {
+    ...fix,
+    sent: {
+      firstName: account.firstName,
+      lastName: account.lastName,
+      taxId: account.taxId,
+    },
+  };
+}
+
 /** RFC de pessoa física: 4 letras, a data (AAMMDD) e 3 caracteres. */
 const RFC_PERSON = /^[A-ZÑ&]{4}\d{6}[A-Z0-9]{3}$/;
 
 export function normalizeRfc(value: string): string | null {
   const rfc = value.trim().toUpperCase().replace(/[\s-]/g, '');
   return RFC_PERSON.test(rfc) ? rfc : null;
+}
+
+/**
+ * Nome no formato do SAT (a Receita do México): maiúsculas, sem acento, com o
+ * Ñ. A Etherfuse compara o nome com o do SAT na análise.
+ */
+export function satName(value: string | null | undefined): string {
+  return (value ?? '')
+    .normalize('NFC')
+    .trim()
+    .toUpperCase()
+    .split('Ñ')
+    .map((part) => part.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .join('Ñ')
+    .replace(/\s+/g, ' ');
+}
+
+/** Nome corrigido no passo extra: letras, espaço, apóstrofo, ponto e hífen. */
+const PERSON_NAME = /^\p{L}[\p{L}\p{M} '.-]*$/u;
+
+export function normalizePersonName(value: string): string | null {
+  const name = value.normalize('NFC').trim().replace(/\s+/g, ' ');
+  return name.length > 0 && name.length <= 100 && PERSON_NAME.test(name)
+    ? name
+    : null;
 }
 
 /** Nome da BlindPay em primeiro nome e sobrenomes, como a Etherfuse pede. */

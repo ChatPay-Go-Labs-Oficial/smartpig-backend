@@ -72,6 +72,27 @@ export class EtherfuseKycSubmitDto {
 
   @ApiProperty({
     required: false,
+    example: 'Ana',
+    description:
+      'Nome corrigido, só no reenvio e junto com `lastName`. Vale só para este cadastro.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  firstName?: string;
+
+  @ApiProperty({
+    required: false,
+    example: 'López González',
+    description: 'Os dois sobrenomes, juntos, como no CURP.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  lastName?: string;
+
+  @ApiProperty({
+    required: false,
     example: 'HEGL900101AB6',
     description: 'RFC.',
   })

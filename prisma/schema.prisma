@@ -1202,6 +1202,12 @@ model EtherfuseAccount {
   requirements          Json?
   /// Motivo da recusa, em inglês, como a Etherfuse manda. Não vai para o app.
   rejectionReason       String?
+  /// O nome que vai para a Etherfuse, como a pessoa escreveu (o formato do SAT
+  /// é aplicado no envio). Vem do cadastro da BlindPay no primeiro envio; no
+  /// reenvio, a pessoa pode corrigir, e a correção vale só aqui. Os sobrenomes
+  /// ficam juntos em `lastName`.
+  firstName             String?
+  lastName              String?
   /// RFC, profissão (código da lista da Etherfuse) e comprovante de endereço.
   taxId                 String?
   occupationCode        String?

@@ -66,6 +66,8 @@ function emptyAccount(data: Record<string, unknown>) {
     needsWork: false,
     requirements: null,
     rejectionReason: null,
+    firstName: null,
+    lastName: null,
     taxId: null,
     occupationCode: null,
     occupationLabel: null,
@@ -248,6 +250,9 @@ describe('EtherfuseKycService', () => {
       // A carteira vai logo; a CLABE só depois da aprovação.
       expect(api.registerPaymentAccount).toHaveBeenCalledTimes(1);
       expect(row()).toMatchObject({
+        // O nome da BlindPay fica guardado, para a pessoa conferir.
+        firstName: 'CARLOS',
+        lastName: 'RAMIREZ LOPEZ',
         taxId: 'HEGL900101AB6',
         occupationLabel: 'Software Developers',
         walletAccountId: 'ef_wallet',
@@ -309,6 +314,112 @@ describe('EtherfuseKycService', () => {
       expect(api.getKyc).toHaveBeenCalledTimes(3);
     });
 
+    it('nome com acento: vai no formato do SAT e fica como a pessoa escreveu', async () => {
+      const { service, api, blindpay, row } = createService();
+      blindpay.getReceiver.mockResolvedValue({
+        ...CUSTOMER,
+        first_name: 'Ana María',
+        last_name: 'López Núñez',
+      });
+      api.getKyc.mockResolvedValue({ status: 'notStarted' });
+
+      await service.submit('u1', SUBMIT);
+
+      expect(api.submitVerification).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          firstName: 'ANA MARIA',
+          lastName: 'LOPEZ NUÑEZ',
+        }),
+      );
+      expect(row()).toMatchObject({
+        firstName: 'Ana María',
+        lastName: 'López Núñez',
+      });
+    });
+
+    it('reenvio com o nome corrigido: vai só para a Etherfuse', async () => {
+      const { service, api, blindpay, row } = createService({
+        account: {
+          status: 'denied',
+          needsWork: true,
+          firstName: 'Ana',
+          lastName: 'López',
+          taxId: 'LOGA950314K82',
+          occupationCode: '15-1252',
+          occupationLabel: 'Software Developers',
+          addressProofUrl: 'https://arquivos/comprovante',
+          addressProofType: 'UTILITY_BILL',
+          sent: { organization: 'x', personalData: 'x' },
+        },
+      });
+      api.getKyc
+        .mockResolvedValueOnce({
+          status: 'denied',
+          requirements: [req('personalData', 'actionRequired')],
+        })
+        .mockResolvedValue({
+          status: 'pending',
+          requirements: [req('personalData', 'awaitingReview')],
+        });
+
+      await service.submit('u1', {
+        firstName: ' Ana ',
+        lastName: 'López  González',
+      });
+
+      expect(api.submitVerification).toHaveBeenCalledTimes(1);
+      expect(api.submitVerification).toHaveBeenCalledWith(
+        'org_1',
+        expect.objectContaining({
+          firstName: 'ANA',
+          lastName: 'LOPEZ GONZALEZ',
+          taxId: 'LOGA950314K82',
+        }),
+      );
+      expect(row()).toMatchObject({
+        firstName: 'Ana',
+        lastName: 'López González',
+      });
+      // O cadastro da BlindPay não muda: só é lido.
+      expect(Object.keys(blindpay)).toEqual(['getReceiver', 'presignFile']);
+    });
+
+    it('nome só no reenvio, e com letras', async () => {
+      const first = createService();
+      await expect(
+        first.service.submit('u1', {
+          ...SUBMIT,
+          firstName: 'Ana',
+          lastName: 'López',
+        }),
+      ).rejects.toMatchObject({
+        response: { fields: { firstName: 'O nome só se corrige no reenvio.' } },
+      });
+      expect(first.api.createOrganization).not.toHaveBeenCalled();
+
+      const resend = createService({
+        account: {
+          taxId: 'LOGA950314K82',
+          occupationCode: '15-1252',
+          addressProofUrl: 'https://arquivos/comprovante',
+          sent: { organization: 'x', personalData: 'x' },
+        },
+      });
+      await expect(
+        resend.service.submit('u1', { firstName: 'Ana2', lastName: '' }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'VALIDATION_ERROR',
+          fields: {
+            firstName: 'Nome inválido.',
+            lastName: 'Sobrenomes inválidos.',
+          },
+        },
+      });
+      expect(resend.api.submitVerification).not.toHaveBeenCalled();
+    });
+
     it('a Etherfuse recusa o envio: 400, sem expor o texto dela', async () => {
       const { service, api } = createService();
       api.createOrganization.mockRejectedValue(
@@ -349,6 +460,8 @@ describe('EtherfuseKycService', () => {
     it('aprovado: registra a CLABE; sem o titular, manda o do cadastro', async () => {
       const { service, api, row } = createService({
         account: {
+          firstName: 'Carlos',
+          lastName: 'Ramírez López',
           taxId: 'HEGL900101AB6',
           sent: { organization: 'x' },
           walletAccountId: 'ef_wallet',

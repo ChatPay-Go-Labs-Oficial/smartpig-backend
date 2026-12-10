@@ -68,6 +68,11 @@ export interface KycFix {
   reason: KycFixReason;
   /** Só no documento. */
   sides?: KycDocSides;
+  /**
+   * Só no RFC da Etherfuse: o nome e o RFC enviados, para a pessoa conferir e
+   * corrigir. Os sobrenomes vêm juntos em `lastName`.
+   */
+  sent?: { firstName: string; lastName: string; taxId: string };
 }
 
 type Rule =

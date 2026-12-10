@@ -3,7 +3,9 @@ import {
   alpha3,
   etherfuseSituation,
   itemsToSend,
+  normalizePersonName,
   normalizeRfc,
+  satName,
   sendAddressProofWithDocument,
   splitName,
 } from './etherfuse-kyc-rules';
@@ -23,6 +25,8 @@ function account(extra: Partial<EtherfuseAccount> = {}): EtherfuseAccount {
     needsWork: false,
     requirements: null,
     rejectionReason: null,
+    firstName: null,
+    lastName: null,
     taxId: 'HEGL900101AB6',
     occupationCode: '15-1252',
     occupationLabel: 'Software Developers',
@@ -140,6 +144,8 @@ describe('etherfuseSituation', () => {
       account({
         status: 'denied',
         needsWork: true,
+        firstName: 'Ana',
+        lastName: 'López',
         requirements: [
           req('personalData', 'actionRequired'),
           req('identityDocument', 'actionRequired'),
@@ -153,7 +159,16 @@ describe('etherfuseSituation', () => {
       rejection: {
         type: 'fix',
         fixes: [
-          { item: 'taxId', reason: 'taxId' },
+          {
+            item: 'taxId',
+            reason: 'taxId',
+            // O nome e o RFC enviados, para a pessoa conferir.
+            sent: {
+              firstName: 'Ana',
+              lastName: 'López',
+              taxId: 'HEGL900101AB6',
+            },
+          },
           { item: 'document', reason: 'resend', sides: 'both' },
           { item: 'occupation', reason: 'resend' },
         ],
@@ -227,6 +242,26 @@ describe('dados', () => {
       firstName: 'Carlos',
       lastName: 'Ramirez Lopez',
     });
+  });
+
+  it('nome no formato do SAT: maiúsculas, sem acento, com o Ñ', () => {
+    expect(satName(' Ana  María ')).toBe('ANA MARIA');
+    expect(satName('López Núñez')).toBe('LOPEZ NUÑEZ');
+    expect(satName('Müller')).toBe('MULLER');
+    // Ñ escrito em dois caracteres (N + til) também fica.
+    expect(satName('Nun\u0303ez')).toBe('NUÑEZ');
+    expect(satName(null)).toBe('');
+  });
+
+  it('nome corrigido: letras, espaço, apóstrofo, ponto e hífen', () => {
+    expect(normalizePersonName('  ana   maría ')).toBe('ana maría');
+    expect(normalizePersonName("O'Brien")).toBe("O'Brien");
+    expect(normalizePersonName('José-Luis')).toBe('José-Luis');
+    expect(normalizePersonName('Ma. Guadalupe')).toBe('Ma. Guadalupe');
+    expect(normalizePersonName('')).toBeNull();
+    expect(normalizePersonName('Ana2')).toBeNull();
+    expect(normalizePersonName('-Ana')).toBeNull();
+    expect(normalizePersonName('a'.repeat(101))).toBeNull();
   });
 
   it('país em três letras', () => {

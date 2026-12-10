@@ -35,7 +35,9 @@ import {
   alpha3,
   etherfuseSituation,
   itemsToSend,
+  normalizePersonName,
   normalizeRfc,
+  satName,
   sendAddressProofWithDocument,
   sentMarks,
   splitName,
@@ -140,8 +142,8 @@ export class EtherfuseKycService {
 
   /**
    * RFC, profissão e comprovante (no primeiro envio, os três). No reenvio, só
-   * o que a Etherfuse pediu para corrigir, inclusive um documento novo. O que
-   * mudou volta a ser mandado.
+   * o que a Etherfuse pediu para corrigir, inclusive um documento novo e o
+   * nome. O que mudou volta a ser mandado.
    */
   async submit(
     userId: string,
@@ -161,6 +163,24 @@ export class EtherfuseKycService {
     const resend: EtherfuseSendItem[] = [];
     const fields: Record<string, string> = {};
 
+    if (dto.firstName != null || dto.lastName != null) {
+      // O nome corrigido vale só na Etherfuse; o cadastro da BlindPay fica.
+      const firstName = normalizePersonName(dto.firstName ?? '');
+      const lastName = normalizePersonName(dto.lastName ?? '');
+      if (!existing || !sentMarks(existing).personalData) {
+        fields.firstName = 'O nome só se corrige no reenvio.';
+      } else if (!firstName || !lastName) {
+        if (!firstName) fields.firstName = 'Nome inválido.';
+        if (!lastName) fields.lastName = 'Sobrenomes inválidos.';
+      } else if (
+        firstName !== existing.firstName ||
+        lastName !== existing.lastName
+      ) {
+        data.firstName = firstName;
+        data.lastName = lastName;
+        resend.push('personalData');
+      }
+    }
     if (dto.taxId != null) {
       const rfc = normalizeRfc(dto.taxId);
       if (!rfc) fields.taxId = 'RFC inválido.';
@@ -299,13 +319,27 @@ export class EtherfuseKycService {
         // O comprovante pode ter ido junto com o documento nesta rodada.
         if (sent[item]) continue;
         switch (item) {
-          case 'personalData':
+          case 'personalData': {
             if (!account.taxId) continue;
+            const customer = await loadCustomer();
+            if (!account.firstName || !account.lastName) {
+              // Primeiro envio: o nome do cadastro da BlindPay, guardado para
+              // a pessoa conferir e corrigir se a Etherfuse recusar.
+              account = await this.prisma.etherfuseAccount.update({
+                where: { id: account.id },
+                data: splitName(
+                  customer.first_name,
+                  customer.last_name,
+                  customer.legal_name ?? base.name,
+                ),
+              });
+            }
             await this.etherfuse.submitVerification(
               account.organizationId,
-              personalData(account, await loadCustomer()),
+              personalData(account, customer),
             );
             break;
+          }
           case 'identityDocument': {
             const withProof =
               !!account.addressProofUrl &&
@@ -515,7 +549,11 @@ export class EtherfuseKycService {
         return this.etherfuse.registerPaymentAccount(account.organizationId, {
           ...body,
           registrationInfo: {
-            accountHolderName: base.name,
+            accountHolderName: satName(
+              account.firstName && account.lastName
+                ? `${account.firstName} ${account.lastName}`
+                : base.name,
+            ),
             taxId: account.taxId,
           },
         });
@@ -760,14 +798,10 @@ export class EtherfuseKycService {
 }
 
 function personalData(account: EtherfuseAccount, customer: BlindPayCustomer) {
-  const { firstName, lastName } = splitName(
-    customer.first_name,
-    customer.last_name,
-    customer.legal_name ?? '',
-  );
+  // O nome guardado (o da BlindPay ou o corrigido), no formato do SAT.
   return {
-    firstName,
-    lastName,
+    firstName: satName(account.firstName),
+    lastName: satName(account.lastName),
     dateOfBirth: (customer.date_of_birth ?? '').slice(0, 10),
     taxId: account.taxId as string,
     country: 'MEX',
