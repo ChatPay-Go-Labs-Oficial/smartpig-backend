@@ -1,6 +1,7 @@
 import {
   ForbiddenException,
   HttpException,
+  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import {
@@ -1536,6 +1537,36 @@ describe('RampOrdersService', () => {
           failureCode: 'PAYMENT_NOT_RECEIVED',
           webhookEventId: 'evt_1',
         });
+      });
+
+      it('depósito entregue como saldo a resgatar segue processando e avisa o time uma vez', async () => {
+        const warn = jest
+          .spyOn(Logger.prototype, 'warn')
+          .mockImplementation(() => undefined);
+        const { service, prisma, transitions } = createHarness();
+        const deposit = {
+          id: 'dep_9',
+          userId: 'u1',
+          status: RampStatus.PROCESSING,
+          paymentInstructions: SPEI,
+        };
+        prisma.onrampTransaction.findUnique.mockResolvedValue(deposit);
+        const claimable = { ...ORDER, status: 'claimable' } as any;
+
+        await service.applyEtherfuseOrder(claimable, 'evt_4');
+        await service.applyEtherfuseOrder(claimable, 'evt_5');
+
+        expect(transitions.deposit).toHaveBeenCalledWith(deposit, {
+          status: RampStatus.PROCESSING,
+          source: RampEventSource.WEBHOOK,
+          failureCode: null,
+          webhookEventId: 'evt_4',
+        });
+        const avisos = warn.mock.calls.filter((c) =>
+          String(c[0]).includes('dep_9 entregue como saldo a resgatar'),
+        );
+        expect(avisos).toHaveLength(1);
+        warn.mockRestore();
       });
 
       it('saque enviado segue o pedido', async () => {

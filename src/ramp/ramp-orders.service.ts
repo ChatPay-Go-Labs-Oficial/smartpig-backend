@@ -145,6 +145,8 @@ export interface RampOrderResponse {
 @Injectable()
 export class RampOrdersService {
   private readonly logger = new Logger(RampOrdersService.name);
+  /** Depósitos a resgatar já avisados no log, enquanto o servidor está no ar. */
+  private readonly warnedAwaitingClaim = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -700,6 +702,7 @@ export class RampOrdersService {
         },
       });
     }
+    if (state.awaitingClaim) this.warnAwaitingClaim(txn);
     return this.transitions.deposit(txn, {
       status: state.status,
       source,
@@ -707,6 +710,22 @@ export class RampOrdersService {
       webhookEventId,
       adminActionId,
     });
+  }
+
+  /**
+   * Depósito entregue como saldo a resgatar: a carteira não tinha o dólar
+   * digital autorizado quando a entrega saiu. Nada resgata sozinho, e o saldo
+   * volta ao parceiro se ninguém resgatar no prazo dele (48 h no sandbox). Um
+   * aviso por depósito, para o time seguir o procedimento de operação parada.
+   */
+  private warnAwaitingClaim(txn: OnrampTransaction): void {
+    if (this.warnedAwaitingClaim.has(txn.id)) return;
+    this.warnedAwaitingClaim.add(txn.id);
+    this.logger.warn(
+      `Depósito ${txn.id} entregue como saldo a resgatar em nome da carteira ` +
+        `(sem o dólar digital autorizado). Segue "processando" até alguém ` +
+        `resgatar; ver o procedimento de operação parada.`,
+    );
   }
 
   private async syncWithdrawal(

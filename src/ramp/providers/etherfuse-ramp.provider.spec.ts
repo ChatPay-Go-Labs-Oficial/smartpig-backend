@@ -2,7 +2,7 @@ import { HttpException } from '@nestjs/common';
 import { RampStatus } from '@prisma/client';
 import { EtherfuseApiError } from '../../etherfuse-api/etherfuse-api.errors';
 import { getRampRail } from '../ramp-rail-validation';
-import { EtherfuseRampProvider } from './etherfuse-ramp.provider';
+import { depositState, EtherfuseRampProvider } from './etherfuse-ramp.provider';
 
 const ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const USDC = `USDC:${ISSUER}`;
@@ -468,6 +468,30 @@ describe('EtherfuseRampProvider', () => {
       const { provider } = createProvider();
       const err = new Error('outro');
       expect(provider.translateError(err)).toBe(err);
+    });
+  });
+
+  describe('saldo a resgatar', () => {
+    const order = (status: string) =>
+      ({
+        id: 'ord_1',
+        status,
+        source: { amount: '199', asset: 'MXN' },
+        fundingInstructions: null,
+      }) as never;
+
+    it('depósito entregue como saldo a resgatar segue processando, marcado', () => {
+      expect(depositState(order('claimable'))).toMatchObject({
+        status: RampStatus.PROCESSING,
+        awaitingClaim: true,
+      });
+    });
+
+    it('os outros estados não marcam', () => {
+      expect(depositState(order('funded'))).not.toHaveProperty('awaitingClaim');
+      expect(depositState(order('completed'))).not.toHaveProperty(
+        'awaitingClaim',
+      );
     });
   });
 });

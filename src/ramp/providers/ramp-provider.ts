@@ -31,6 +31,11 @@ export interface ProviderDepositState {
   instructions: PaymentInstructions | null;
   /** Na consulta, quando falhou ou foi estornado. */
   failureCode?: RampFailureCode | null;
+  /**
+   * Entregue como saldo a resgatar em nome da carteira, porque ela não tinha o
+   * dólar digital autorizado. Segue "processando"; ninguém resgata sozinho.
+   */
+  awaitingClaim?: boolean;
 }
 
 export interface ProviderWithdrawalState {

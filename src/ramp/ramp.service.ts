@@ -471,8 +471,7 @@ export class RampService {
 
   /**
    * Fetches the latest payin status directly from BlindPay and updates the
-   * local database. Useful when webhooks are not configured or in development
-   * (mirrors EtherfuseRampService.syncOrderFromEtherfuse).
+   * local database. Useful when webhooks are not configured or in development.
    */
   async syncOnrampFromBlindPay(id: string, userId: string) {
     const txn = await this.prisma.onrampTransaction.findFirst({
@@ -722,8 +721,7 @@ export class RampService {
 
   /**
    * Fetches the latest payout status directly from BlindPay and updates the
-   * local database. Useful when webhooks are not configured or in development
-   * (mirrors EtherfuseRampService.syncOrderFromEtherfuse).
+   * local database. Useful when webhooks are not configured or in development.
    */
   async syncOfframpFromBlindPay(id: string, userId: string) {
     const txn = await this.prisma.offrampTransaction.findFirst({

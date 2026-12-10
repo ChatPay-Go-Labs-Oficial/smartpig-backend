@@ -457,6 +457,7 @@ export function depositState(order: EtherfuseOrder): ProviderDepositState {
     status: mapped.status,
     instructions: speiInstructions(order),
     failureCode: mapped.failureCode,
+    ...(order.status === 'claimable' ? { awaitingClaim: true } : {}),
   };
 }
 
