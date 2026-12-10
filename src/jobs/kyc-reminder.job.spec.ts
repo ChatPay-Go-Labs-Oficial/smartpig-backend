@@ -13,17 +13,25 @@ describe('KycReminderJob', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('pede os lembretes ao serviço do cadastro', async () => {
-    const kyc = { sendRfiReminders: jest.fn().mockResolvedValue(2) };
+    const kyc = {
+      fillMissingRfiDeadlines: jest.fn().mockResolvedValue(1),
+      sendRfiReminders: jest.fn().mockResolvedValue(2),
+    };
     const job = new KycReminderJob(kyc as never);
 
     await job.remind();
 
+    expect(kyc.fillMissingRfiDeadlines).toHaveBeenCalledTimes(1);
     expect(kyc.sendRfiReminders).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(
+      'Prazos do pedido de informação recuperados: 1',
+    );
     expect(log).toHaveBeenCalledWith('Lembretes do pedido de informação: 2');
   });
 
   it('falha vira log, e a próxima rodada roda normalmente', async () => {
     const kyc = {
+      fillMissingRfiDeadlines: jest.fn().mockResolvedValue(0),
       sendRfiReminders: jest
         .fn()
         .mockRejectedValueOnce(new Error('banco fora'))
@@ -43,6 +51,7 @@ describe('KycReminderJob', () => {
   it('não sobrepõe rodadas', async () => {
     let finish: (n: number) => void = () => undefined;
     const kyc = {
+      fillMissingRfiDeadlines: jest.fn().mockResolvedValue(0),
       sendRfiReminders: jest.fn(
         () => new Promise<number>((resolve) => (finish = resolve)),
       ),

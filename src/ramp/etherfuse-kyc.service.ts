@@ -45,6 +45,7 @@ import {
   type SentMarks,
 } from './etherfuse-kyc-rules';
 import type { KycSituation } from './kyc-situation';
+import { isRouteAvailable } from './ramp-capabilities.service';
 import type { EtherfuseKycSubmitDto } from './dto/etherfuse-kyc.dto';
 
 const APPROVED_KYC: ReadonlySet<BlindPayKycStatus> = new Set([
@@ -158,6 +159,7 @@ export class EtherfuseKycService {
         message: 'O cadastro já está aprovado.',
       });
     }
+    if (!existing) await this.assertOnboardingOpen(userId);
 
     const data: Prisma.EtherfuseAccountUpdateInput = {};
     const resend: EtherfuseSendItem[] = [];
@@ -710,6 +712,23 @@ export class EtherfuseKycService {
   // ─── Dados do cadastro do México ────────────────────────────────────────────
 
   /** O cadastro do México aprovado na BlindPay, base da Etherfuse. */
+  /**
+   * Cadastro novo só com depósito ou saque do México pela Etherfuse liberado
+   * para a conta (ligado, ou restrito com ela na lista): a mesma liberação das
+   * rotas, mudada sem deploy. Quem já começou segue até o fim.
+   */
+  private async assertOnboardingOpen(userId: string): Promise<void> {
+    const configs = await this.prisma.rampRouteConfig.findMany({
+      where: { country: 'MX', provider: 'etherfuse' },
+    });
+    if (configs.some((config) => isRouteAvailable(config, userId))) return;
+    throw new ForbiddenException({
+      statusCode: 403,
+      code: 'RAMP_ROUTE_UNAVAILABLE',
+      message: 'Cadastro indisponível para esta conta neste país.',
+    });
+  }
+
   async approvedBase(userId: string): Promise<BaseReceiver> {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: { userId_country: { userId, country: 'MX' } },

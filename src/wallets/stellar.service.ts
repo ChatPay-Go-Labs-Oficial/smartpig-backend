@@ -25,6 +25,18 @@ export const TX_TIMEOUT_SECONDS = 600;
 const DEFAULT_FEE_BUMP_BASE_FEE = 500;
 const DEFAULT_FEE_BUMP_MULTIPLIER = 2;
 const MAX_FEE_BUMP_ATTEMPTS = 3;
+/** Folga depois do fim do prazo da transação para dar como não enviada. */
+const TIME_BOUNDS_MARGIN_MS = 60_000;
+
+/**
+ * O envio pode ter entrado na rede: ela não respondeu, ou respondeu com tempo
+ * esgotado, sem código de resultado. Mesmo status e texto de antes para quem
+ * já trata o erro; quem precisa distinguir confere a transação na rede.
+ */
+export class StellarSubmissionUncertainError extends BadRequestException {}
+
+/** Resultado de uma transação na rede; null se ela não está lá. */
+export type StellarTransactionOutcome = 'success' | 'failed' | null;
 
 @Injectable()
 export class StellarService {
@@ -876,11 +888,54 @@ export class StellarService {
         this.logger.error(
           `Failed to submit FeeBump: ${humanMessage} (raw: ${error.rawDetail})`,
         );
+        const status = getHorizonStatus(err);
+        const uncertain =
+          !error.transactionCode &&
+          error.operationCodes.length === 0 &&
+          (status === undefined || status >= 500);
+        if (uncertain) {
+          throw new StellarSubmissionUncertainError(
+            `Transaction failed: ${humanMessage}`,
+          );
+        }
         throw new BadRequestException(`Transaction failed: ${humanMessage}`);
       }
     }
 
     throw new BadRequestException('Transaction failed after fee retries');
+  }
+
+  /**
+   * Identidade da transação do usuário, conhecida antes do envio: a assinatura
+   * não muda o hash, e o envelope da tesouraria tem outro. A rede acha a
+   * transação por ele também.
+   */
+  transactionHash(xdr: string): string {
+    return Buffer.from(
+      new Transaction(xdr, this.networkPassphrase).hash(),
+    ).toString('hex');
+  }
+
+  /** A transação entrou na rede, e com que resultado. */
+  async transactionOutcome(hash: string): Promise<StellarTransactionOutcome> {
+    try {
+      const tx = await this.server.transactions().transaction(hash).call();
+      return tx.successful ? 'success' : 'failed';
+    } catch (err: unknown) {
+      if (getHorizonStatus(err) === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * O prazo da transação acabou (com uma folga): fora da rede a esta altura,
+   * ela não entra mais. Sem prazo, nunca acaba.
+   */
+  transactionExpired(xdr: string, now = Date.now()): boolean {
+    const maxTime = Number(
+      new Transaction(xdr, this.networkPassphrase).timeBounds?.maxTime ?? 0,
+    );
+    return maxTime > 0 && now > maxTime * 1000 + TIME_BOUNDS_MARGIN_MS;
   }
 
   private async getRecommendedFeeBumpBaseFee(): Promise<number> {
@@ -1100,6 +1155,16 @@ function parseStellarSubmissionError(err: unknown): {
     'Unknown error';
 
   return { response, transactionCode, operationCodes, rawDetail };
+}
+
+function getHorizonStatus(error: unknown): number | undefined {
+  if (axios.isAxiosError<unknown>(error)) return error.response?.status;
+  const response = getRecordProperty(
+    isRecord(error) ? error : undefined,
+    'response',
+  );
+  const status = response?.['status'];
+  return typeof status === 'number' ? status : undefined;
 }
 
 function getHorizonResponse(

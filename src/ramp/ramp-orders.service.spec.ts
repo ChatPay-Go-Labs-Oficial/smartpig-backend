@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   Logger,
@@ -11,6 +13,7 @@ import {
   RampStatus,
 } from '@prisma/client';
 import { RampOrdersService, toMinor } from './ramp-orders.service';
+import { StellarSubmissionUncertainError } from '../wallets/stellar.service';
 
 const D = (v: number | string) => new Prisma.Decimal(v);
 
@@ -201,6 +204,12 @@ function createHarness() {
       expiresAt: null,
     }),
   };
+  // Na rede: o hash da transação do usuário, se ela entrou e o prazo dela.
+  const stellar = {
+    transactionHash: jest.fn(() => 'hash_interno'),
+    transactionOutcome: jest.fn().mockResolvedValue(null),
+    transactionExpired: jest.fn().mockReturnValue(false),
+  };
   const service = new RampOrdersService(
     prisma as any,
     capabilities as any,
@@ -211,6 +220,7 @@ function createHarness() {
     etherfuseKyc as any,
     transitions as any,
     trustlines as any,
+    stellar as any,
   );
   return {
     service,
@@ -223,6 +233,7 @@ function createHarness() {
     etherfuseKyc,
     transitions,
     trustlines,
+    stellar,
   };
 }
 
@@ -610,6 +621,55 @@ describe('RampOrdersService', () => {
     expect(deposit.id).toBe('dep_1');
   });
 
+  describe('cotação já usada no provedor', () => {
+    const used = () =>
+      new ConflictException({ statusCode: 409, code: 'RAMP_QUOTE_USED' });
+    const saved = {
+      id: 'dep_1',
+      status: RampStatus.AWAITING_PAYMENT,
+      fiatCurrency: 'MXN',
+      amountBrl: D(20000),
+      amountUsdc: D(1050),
+      paymentInstructions: null,
+      createdAt: new Date(),
+      completedAt: null,
+    };
+
+    it('o outro toque gravando: volta o depósito dele, sem outro pedido', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.createDeposit.mockRejectedValue(used());
+      // Antes da chamada, nada; na primeira leitura depois, ainda nada; na
+      // segunda, o do outro toque.
+      prisma.onrampTransaction.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(saved);
+
+      const deposit = await service.createDeposit('u1', 'rq_1');
+
+      expect(deposit.id).toBe('dep_1');
+      expect(provider.createDeposit).toHaveBeenCalledTimes(1);
+      expect(prisma.onrampTransaction.create).not.toHaveBeenCalled();
+    });
+
+    it('sem depósito gravado (resposta perdida): 409 para fazer outra cotação', async () => {
+      const { service, prisma, provider } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(storedQuote());
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('MX'));
+      provider.createDeposit.mockRejectedValue(used());
+      prisma.onrampTransaction.findUnique.mockResolvedValue(null);
+
+      await expect(service.createDeposit('u1', 'rq_1')).rejects.toMatchObject({
+        response: { code: 'RAMP_QUOTE_USED' },
+      });
+      // A primeira leitura (antes) e as quatro de espera.
+      expect(prisma.onrampTransaction.findUnique).toHaveBeenCalledTimes(5);
+      expect(prisma.onrampTransaction.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('situação do depósito', () => {
     it('confere no provedor enquanto não fechou', async () => {
       const { service, prisma, ramp } = createHarness();
@@ -818,6 +878,55 @@ describe('RampOrdersService', () => {
         signedDelegationHash: 'ASSINADO',
       });
       expect(withdrawal.status).toBe('processing');
+    });
+
+    it('a BlindPay não respondeu: fica "processando", com o envio marcado', async () => {
+      const { service, prisma, ramp, provider } = createHarness();
+      const txn = {
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: null,
+        fiatCurrency: 'MXN',
+        amountBrl: D(35000),
+        amountUsdc: D(20000000),
+        createdAt: new Date(),
+        completedAt: null,
+      };
+      prisma.offrampTransaction.findFirst.mockResolvedValue(txn);
+      prisma.offrampTransaction.findUnique.mockResolvedValue({
+        ...txn,
+        signedDelegationHash: 'ASSINADO',
+      });
+      ramp.submitOfframp.mockRejectedValue(new Error('502'));
+
+      const withdrawal = await service.signWithdrawal(
+        'u1',
+        'saq_1',
+        'ASSINADO',
+      );
+
+      expect(withdrawal.status).toBe('processing');
+      expect(provider.translateError).not.toHaveBeenCalled();
+    });
+
+    it('a BlindPay recusou: o erro dela, traduzido', async () => {
+      const { service, prisma, ramp, provider } = createHarness();
+      const txn = {
+        id: 'saq_1',
+        provider: 'blindpay',
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: null,
+      };
+      prisma.offrampTransaction.findFirst.mockResolvedValue(txn);
+      prisma.offrampTransaction.findUnique.mockResolvedValue(txn);
+      const refused = new BadRequestException('quote_expired');
+      ramp.submitOfframp.mockRejectedValue(refused);
+
+      await expect(
+        service.signWithdrawal('u1', 'saq_1', 'ASSINADO'),
+      ).rejects.toBe(refused);
+      expect(provider.translateError).toHaveBeenCalledWith(refused);
     });
 
     it.each([
@@ -1422,8 +1531,9 @@ describe('RampOrdersService', () => {
       });
     });
 
-    it('assinatura envia o pagamento conferido e grava o pedido', async () => {
-      const { service, prisma, etherfuse, ramp, transitions } = createHarness();
+    it('assinatura grava o envio antes de transmitir, envia e grava o pedido', async () => {
+      const { service, prisma, etherfuse, ramp, transitions, stellar } =
+        createHarness();
       prisma.offrampTransaction.findFirst.mockResolvedValue(withdrawal());
       etherfuse.submitWithdrawal.mockResolvedValue({
         withdrawalRef: 'ord_1',
@@ -1432,6 +1542,20 @@ describe('RampOrdersService', () => {
 
       const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
 
+      expect(stellar.transactionHash).toHaveBeenCalledWith('MONTADA');
+      // A marca do envio (o pedido já está na cotação) sai antes da rede.
+      expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'saq_1',
+          status: RampStatus.DELEGATION_NEEDED,
+          signedDelegationHash: null,
+          blindpayQuoteId: 'ord_1',
+        },
+        data: { signedDelegationHash: 'hash_interno' },
+      });
+      expect(
+        prisma.offrampTransaction.updateMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(etherfuse.submitWithdrawal.mock.invocationCallOrder[0]);
       expect(etherfuse.submitWithdrawal).toHaveBeenCalledWith({
         quoteRef: 'ord_1',
         senderAddress: 'GWALLET',
@@ -1439,12 +1563,126 @@ describe('RampOrdersService', () => {
         expectedXdr: 'MONTADA',
       });
       expect(transitions.withdrawal).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'saq_1' }),
+        expect.objectContaining({
+          id: 'saq_1',
+          signedDelegationHash: 'hash_interno',
+        }),
         { status: RampStatus.PROCESSING, source: RampEventSource.APP },
-        { etherfuseOrderId: 'ord_1', signedDelegationHash: 'hash_1' },
+        { etherfuseOrderId: 'ord_1' },
       );
       expect(ramp.submitOfframp).not.toHaveBeenCalled();
       expect(sent.status).toBe('processing');
+    });
+
+    it('a rede não respondeu: fica "processando", marcado para a conferência', async () => {
+      const { service, prisma, etherfuse, transitions } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue(withdrawal());
+      etherfuse.submitWithdrawal.mockRejectedValue(
+        new StellarSubmissionUncertainError('Transaction failed: timeout'),
+      );
+
+      const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
+
+      expect(sent.status).toBe('processing');
+      expect(sent.signing).toBeNull();
+      // Só a marca: nada desfeito, nada dado como enviado.
+      expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledTimes(1);
+      expect(transitions.withdrawal).not.toHaveBeenCalled();
+    });
+
+    it('a rede recusou: nada saiu, tira a marca e devolve o erro', async () => {
+      const { service, prisma, etherfuse, transitions } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue(withdrawal());
+      etherfuse.submitWithdrawal.mockRejectedValue(
+        new BadRequestException('Transaction failed: tx_bad_seq'),
+      );
+
+      await expect(
+        service.signWithdrawal('u1', 'saq_1', 'ASSINADA'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(prisma.offrampTransaction.updateMany).toHaveBeenLastCalledWith({
+        where: {
+          id: 'saq_1',
+          status: RampStatus.DELEGATION_NEEDED,
+          signedDelegationHash: 'hash_interno',
+        },
+        data: { signedDelegationHash: null },
+      });
+      expect(transitions.withdrawal).not.toHaveBeenCalled();
+    });
+
+    it('outro toque marcou o envio antes: não transmite de novo', async () => {
+      const { service, prisma, etherfuse } = createHarness();
+      prisma.offrampTransaction.findFirst.mockResolvedValue(withdrawal());
+      prisma.offrampTransaction.updateMany.mockResolvedValueOnce({ count: 0 });
+      prisma.offrampTransaction.findUnique.mockResolvedValue(
+        withdrawal({ signedDelegationHash: 'hash_interno' }),
+      );
+
+      const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
+
+      expect(etherfuse.submitWithdrawal).not.toHaveBeenCalled();
+      expect(sent.status).toBe('processing');
+    });
+
+    describe('envio marcado, sem resultado', () => {
+      const marked = () => withdrawal({ signedDelegationHash: 'hash_interno' });
+
+      it('entrou na rede: assinar de novo não transmite, o saque segue com o pedido', async () => {
+        const { service, prisma, etherfuse, transitions, stellar } =
+          createHarness();
+        prisma.offrampTransaction.findFirst.mockResolvedValue(marked());
+        stellar.transactionOutcome.mockResolvedValue('success');
+
+        const sent = await service.signWithdrawal('u1', 'saq_1', 'ASSINADA');
+
+        expect(stellar.transactionOutcome).toHaveBeenCalledWith('hash_interno');
+        expect(etherfuse.submitWithdrawal).not.toHaveBeenCalled();
+        expect(transitions.withdrawal).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'saq_1' }),
+          { status: RampStatus.PROCESSING, source: RampEventSource.APP },
+          { etherfuseOrderId: 'ord_1' },
+        );
+        expect(sent.status).toBe('processing');
+      });
+
+      it('fora da rede, ainda no prazo: renovar não faz cotação nova e segue "processando"', async () => {
+        const { service, prisma, etherfuse } = createHarness();
+        prisma.offrampTransaction.findFirst.mockResolvedValue(marked());
+
+        const refreshed = await service.refreshWithdrawal('u1', 'saq_1');
+
+        expect(etherfuse.quoteWithdrawal).not.toHaveBeenCalled();
+        expect(refreshed.status).toBe('processing');
+        expect(refreshed.signing).toBeNull();
+      });
+
+      it.each([
+        ['entrou com falha', 'failed', false],
+        ['o prazo acabou sem ela entrar', null, true],
+      ])(
+        '%s: nada saiu, tira a marca e volta a esperar a assinatura',
+        async (_, outcome, expired) => {
+          const { service, prisma, stellar } = createHarness();
+          prisma.offrampTransaction.findFirst.mockResolvedValue(marked());
+          prisma.offrampTransaction.findUnique.mockResolvedValue(withdrawal());
+          stellar.transactionOutcome.mockResolvedValue(outcome);
+          stellar.transactionExpired.mockReturnValue(expired);
+
+          const current = await service.getWithdrawal('u1', 'saq_1');
+
+          expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+            where: {
+              id: 'saq_1',
+              status: RampStatus.DELEGATION_NEEDED,
+              signedDelegationHash: 'hash_interno',
+            },
+            data: { signedDelegationHash: null },
+          });
+          expect(current.status).toBe('awaiting_signature');
+        },
+      );
     });
 
     it('segundo toque no assinar, com o envio já feito, não envia de novo', async () => {
@@ -1493,7 +1731,11 @@ describe('RampOrdersService', () => {
         customerRef: 'org_1',
       });
       expect(prisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
-        where: { id: 'saq_1', status: RampStatus.DELEGATION_NEEDED },
+        where: {
+          id: 'saq_1',
+          status: RampStatus.DELEGATION_NEEDED,
+          signedDelegationHash: null,
+        },
         data: {
           blindpayQuoteId: 'ord_2',
           unsignedDelegationXdr: 'NOVA',

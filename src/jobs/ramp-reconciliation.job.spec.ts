@@ -23,6 +23,7 @@ function harness() {
     expireWithdrawal: jest.fn((txn) =>
       Promise.resolve({ ...txn, status: RampStatus.EXPIRED }),
     ),
+    settleWithdrawalSend: jest.fn((txn) => Promise.resolve(txn)),
   };
   const job = new RampReconciliationJob(prisma as any, orders as any);
   return { job, prisma, orders };
@@ -59,6 +60,8 @@ describe('RampReconciliationJob', () => {
       blindpayPayoutId: null,
       // Na Etherfuse, o pedido só é gravado depois do envio.
       etherfuseOrderId: null,
+      // Envio marcado pode ter saído: quem decide é a conferência na rede.
+      signedDelegationHash: null,
       updatedAt: { lt: ago(24 * HOUR) },
     });
     expect(orders.expireWithdrawal).toHaveBeenCalledWith(unsigned);
@@ -133,6 +136,30 @@ describe('RampReconciliationJob', () => {
     });
   });
 
+  it('confere na rede o envio marcado e sem resultado, quieto há 10 minutos', async () => {
+    const { job, prisma, orders } = harness();
+    const sending = { id: 'saq_3', status: RampStatus.DELEGATION_NEEDED };
+    prisma.offrampTransaction.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sending, { id: 'saq_4' }]);
+    orders.settleWithdrawalSend.mockRejectedValueOnce(new Error('fora do ar'));
+
+    await job.reconcile();
+
+    expect(dueQuery(prisma.offrampTransaction.findMany, 2).where).toEqual({
+      status: RampStatus.DELEGATION_NEEDED,
+      signedDelegationHash: { not: null },
+      updatedAt: { lt: ago(10 * 60_000) },
+    });
+    expect(orders.settleWithdrawalSend).toHaveBeenCalledWith(sending);
+    // Uma falha não para as outras.
+    expect(orders.settleWithdrawalSend).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('saq_3: falha ao conferir o envio: fora do ar'),
+    );
+  });
+
   it('erro do provedor numa conferência não para as outras', async () => {
     const { job, prisma, orders } = harness();
     prisma.onrampTransaction.findMany.mockResolvedValueOnce([
@@ -163,8 +190,9 @@ describe('RampReconciliationJob', () => {
     release([]);
     await first;
 
-    // Só a rodada que começou consultou: sem assinatura e na vez.
-    expect(prisma.offrampTransaction.findMany).toHaveBeenCalledTimes(2);
+    // Só a rodada que começou consultou: sem assinatura, na vez e envio
+    // marcado.
+    expect(prisma.offrampTransaction.findMany).toHaveBeenCalledTimes(3);
     expect(prisma.onrampTransaction.findMany).toHaveBeenCalledTimes(1);
   });
 

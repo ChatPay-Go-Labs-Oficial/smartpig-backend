@@ -993,6 +993,64 @@ describe('RampKycService', () => {
     });
   });
 
+  describe('fillMissingRfiDeadlines (prazo que ficou sem ler)', () => {
+    const DEADLINE = new Date('2026-12-26T15:00:00.000Z');
+
+    beforeEach(() => {
+      mockBlindPay.getRfi.mockReset();
+      mockPrisma.blindPayReceiver.update.mockClear();
+    });
+
+    it('lê de novo o pedido aberto sem prazo e grava o prazo', async () => {
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([
+        { id: 'loc_1', blindpayReceiverId: 're_1' },
+        { id: 'loc_2', blindpayReceiverId: 're_2' },
+      ]);
+      mockBlindPay.getRfi
+        .mockResolvedValueOnce({
+          id: 'rfi_1',
+          status: 'pending',
+          expires_at: DEADLINE.toISOString(),
+        })
+        .mockRejectedValueOnce(new Error('BlindPay fora'));
+
+      await expect(service.fillMissingRfiDeadlines()).resolves.toBe(1);
+
+      expect(mockPrisma.blindPayReceiver.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            kycStatus: {
+              in: [
+                BlindPayKycStatus.COMPLIANCE_REQUEST,
+                BlindPayKycStatus.APPROVED_RFI,
+              ],
+            },
+            rfiExpiresAt: null,
+          },
+        }),
+      );
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith({
+        where: { id: 'loc_1' },
+        data: { rfiExpiresAt: DEADLINE },
+      });
+    });
+
+    it('pedido sem prazo na BlindPay: nada gravado', async () => {
+      mockPrisma.blindPayReceiver.findMany.mockResolvedValue([
+        { id: 'loc_1', blindpayReceiverId: 're_1' },
+      ]);
+      mockBlindPay.getRfi.mockResolvedValueOnce({
+        id: 'rfi_1',
+        status: 'pending',
+        expires_at: null,
+      });
+
+      await expect(service.fillMissingRfiDeadlines()).resolves.toBe(0);
+      expect(mockPrisma.blindPayReceiver.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sendRfiReminders (lembrete do prazo)', () => {
     // 23/12 às 9h em São Paulo; prazo em 26/12.
     const NOW = new Date('2026-12-23T12:00:00.000Z');

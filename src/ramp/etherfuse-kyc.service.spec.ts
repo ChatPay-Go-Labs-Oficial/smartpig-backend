@@ -94,7 +94,12 @@ function emptyAccount(data: Record<string, unknown>) {
 }
 
 function createService(
-  options: { base?: unknown; account?: Record<string, unknown> } = {},
+  options: {
+    base?: unknown;
+    account?: Record<string, unknown>;
+    /** Rotas do México pela Etherfuse; por padrão, restritas com a conta na lista. */
+    routes?: { availability: string; allowedUserIds: string[] }[];
+  } = {},
 ) {
   let row: Record<string, any> | null = options.account
     ? emptyAccount({
@@ -112,6 +117,15 @@ function createService(
       findUnique: jest
         .fn()
         .mockResolvedValue(options.base === undefined ? BASE : options.base),
+    },
+    rampRouteConfig: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue(
+          options.routes ?? [
+            { availability: 'RESTRICTED', allowedUserIds: ['u1'] },
+          ],
+        ),
     },
     user: {
       findUnique: jest
@@ -186,6 +200,38 @@ describe('EtherfuseKycService', () => {
         response: { code: 'RAMP_KYC_REQUIRED' },
       });
       expect(prisma.etherfuseAccount.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['desligadas', [{ availability: 'DISABLED', allowedUserIds: [] }]],
+      [
+        'restritas sem a conta',
+        [{ availability: 'RESTRICTED', allowedUserIds: ['outra'] }],
+      ],
+      ['sem configuração', []],
+    ])(
+      'rotas do México pela Etherfuse %s: cadastro novo recusado, sem criar nada',
+      async (_label, routes) => {
+        const { service, prisma, api } = createService({ routes });
+
+        await expect(service.submit('u1', SUBMIT)).rejects.toMatchObject({
+          response: { code: 'RAMP_ROUTE_UNAVAILABLE' },
+        });
+        expect(prisma.etherfuseAccount.create).not.toHaveBeenCalled();
+        expect(api.createOrganization).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rotas desligadas depois: o cadastro já começado segue', async () => {
+      const { service, prisma } = createService({
+        account: { status: 'notStarted' },
+        routes: [{ availability: 'DISABLED', allowedUserIds: [] }],
+      });
+
+      await service.submit('u1', SUBMIT);
+
+      expect(prisma.rampRouteConfig.findMany).not.toHaveBeenCalled();
+      expect(prisma.etherfuseAccount.update).toHaveBeenCalled();
     });
 
     it('confere RFC, profissão e comprovante, com o campo de cada erro', async () => {

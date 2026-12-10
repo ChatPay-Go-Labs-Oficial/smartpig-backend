@@ -14,6 +14,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
 import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
 import { RampTransitionsService } from './ramp-transitions.service';
+import { BlindPayUpstreamError } from '../blindpay/blindpay.errors';
 
 const mockNotifications = { notify: jest.fn().mockResolvedValue(undefined) };
 // Rota liberada por padrão; os testes de rota desligada trocam por um erro.
@@ -283,6 +284,47 @@ describe('RampService', () => {
       // A wallet ser registrada não significa que a BlindPay aprovou o KYC —
       // `isOnboarded` é ligado em RampKycService, quando o status vira APPROVED.
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('a mesma carteira de novo: a já registrada, sem outra na BlindPay', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'r1',
+        blindpayReceiverId: 'bp_r1',
+        name: 'Alice Silva',
+      });
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce({
+        id: 'w1',
+        address: 'GABC',
+      });
+      mockStellarService.hasTrustlineToCode.mockResolvedValueOnce(false);
+      mockBlindPayService.createAssetTrustline.mockResolvedValue('AAAA...');
+
+      const missing = await service.createBlockchainWallet({
+        userId: 'u1',
+        stellarAddress: 'GABC',
+      });
+
+      expect(missing).toMatchObject({ id: 'w1', trustlineXdr: 'AAAA...' });
+      expect(
+        mockPrisma.blindPayBlockchainWallet.findFirst,
+      ).toHaveBeenCalledWith({
+        where: { receiverId: 'r1', address: 'GABC' },
+      });
+
+      // Com a autorização já na rede, nada a assinar.
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce({
+        id: 'w1',
+        address: 'GABC',
+      });
+      mockStellarService.hasTrustlineToCode.mockResolvedValueOnce(true);
+      const present = await service.createBlockchainWallet({
+        userId: 'u1',
+        stellarAddress: 'GABC',
+      });
+
+      expect(present).toMatchObject({ id: 'w1', trustlineXdr: null });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
     });
   });
 
@@ -689,13 +731,31 @@ describe('RampService', () => {
       });
 
       expect(result.status).toBe(RampStatus.PROCESSING);
+      // A assinada fica gravada antes de chamar a BlindPay, como marca do
+      // envio, se ninguém marcou antes e a cotação é a mesma.
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenNthCalledWith(
+        1,
+        {
+          where: {
+            id: 'of1',
+            status: RampStatus.DELEGATION_NEEDED,
+            signedDelegationHash: null,
+            blindpayQuoteId: 'qu_1',
+          },
+          data: { signedDelegationHash: 'abc123' },
+        },
+      );
+      expect(
+        mockPrisma.offrampTransaction.updateMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        mockBlindPayService.createPayoutStellar.mock.invocationCallOrder[0],
+      );
       // Só grava se ainda estiver esperando a assinatura, e deixa a trilha.
       expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
         where: { id: 'of1', status: RampStatus.DELEGATION_NEEDED },
         data: expect.objectContaining({
           status: RampStatus.PROCESSING,
           blindpayPayoutId: 'po_1',
-          signedDelegationHash: 'abc123',
         }),
       });
       expect(mockPrisma.rampStatusEvent.create).toHaveBeenCalledWith({
@@ -985,7 +1045,114 @@ describe('RampService', () => {
     });
   });
 
+  describe('submitOfframp: envio marcado', () => {
+    const pending = () => ({
+      id: 'of1',
+      status: RampStatus.DELEGATION_NEEDED,
+      blindpayQuoteId: 'qu_1',
+      senderWalletAddress: 'GABC',
+      userId: 'u1',
+      unsignedDelegationXdr: 'AAAA...unsigned',
+      signedDelegationHash: null,
+    });
+    const submit = () =>
+      service.submitOfframp('of1', 'u1', {
+        userId: 'u1',
+        signedDelegationHash: 'abc123',
+      });
+
+    beforeEach(() => {
+      mockStellarService.buildSponsoredFeeBumpXdr.mockReturnValue('FEEBUMP');
+    });
+
+    it('outro toque marcou antes: não chama a BlindPay de novo', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue(pending());
+      mockPrisma.offrampTransaction.updateMany.mockResolvedValueOnce({
+        count: 0,
+      });
+
+      await expect(submit()).rejects.toThrow(BadRequestException);
+      expect(mockBlindPayService.createPayoutStellar).not.toHaveBeenCalled();
+    });
+
+    it('recusado pela BlindPay: nada saiu, tira a marca', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue(pending());
+      const refused = new BlindPayUpstreamError({
+        statusCode: 400,
+        code: 'BLINDPAY_VALIDATION',
+        message: 'quote_expired',
+      });
+      mockBlindPayService.createPayoutStellar.mockRejectedValue(refused);
+
+      await expect(submit()).rejects.toBe(refused);
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenLastCalledWith(
+        {
+          where: {
+            id: 'of1',
+            status: RampStatus.DELEGATION_NEEDED,
+            signedDelegationHash: 'abc123',
+          },
+          data: { signedDelegationHash: null },
+        },
+      );
+    });
+
+    it('a BlindPay não respondeu: a marca fica para a conferência', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue(pending());
+      const unavailable = new BlindPayUpstreamError({
+        statusCode: 502,
+        code: 'BLINDPAY_UNAVAILABLE',
+        message: 'timeout',
+      });
+      mockBlindPayService.createPayoutStellar.mockRejectedValue(unavailable);
+
+      await expect(submit()).rejects.toBe(unavailable);
+      // Só a marca: nada desfeito.
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('renovar com o envio marcado é recusado, sem cotação nova', async () => {
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue({
+        ...pending(),
+        signedDelegationHash: 'abc123',
+      });
+
+      await expect(
+        service.refreshOfframpDelegation('of1', 'u1'),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handlePayoutWebhook', () => {
+    it('saque sem o id gravado é achado pela cotação e recebe o id', async () => {
+      mockPrisma.offrampTransaction.findUnique.mockResolvedValue(null);
+      mockBlindPayService.getPayout.mockResolvedValue({
+        id: 'po_1',
+        quote_id: 'qu_1',
+      });
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        status: RampStatus.DELEGATION_NEEDED,
+        blindpayPayoutId: null,
+        signedDelegationHash: 'abc123',
+      });
+
+      await service.handlePayoutWebhook('po_1', 'processing');
+
+      expect(mockPrisma.offrampTransaction.findFirst).toHaveBeenCalledWith({
+        where: { blindpayQuoteId: 'qu_1', blindpayPayoutId: null },
+      });
+      expect(mockPrisma.offrampTransaction.updateMany).toHaveBeenCalledWith({
+        where: { id: 'of1', status: RampStatus.DELEGATION_NEEDED },
+        data: expect.objectContaining({
+          status: RampStatus.PROCESSING,
+          blindpayPayoutId: 'po_1',
+        }),
+      });
+    });
+
     it('updates offramp transaction status to FAILED', async () => {
       mockPrisma.offrampTransaction.findUnique.mockResolvedValue({
         id: 'of1',
@@ -1480,26 +1647,50 @@ describe('RampService', () => {
       mockPrisma.onrampTransaction.create.mockResolvedValue({ id: 'or1' });
     }
 
-    it('getOnrampQuote lê o país do receiver', async () => {
+    it('rotas de hoje: só o cadastro do Brasil, mesmo com o México como único', async () => {
+      // O app das lojas só sabe mostrar o Pix: o México vai pelas rotas neutras.
       givenReceiver('MX');
-      await service.getOnrampQuote({
-        userId: 'u1',
-        blockchainWalletId: 'w1',
-        amountFiat: 50000,
-      });
-      // Rota de hoje, sem país: o único cadastro da conta.
-      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
-        where: { userId_country: { userId: 'u1', country: 'MX' } },
-        select: { id: true, country: true },
-      });
-      expect(mockBlindPayService.createPayinQuote).toHaveBeenCalledWith({
-        blockchain_wallet_id: 'bw_1',
-        token: expect.any(String),
-        partner_fee_id: expect.anything(),
-        payment_method: 'spei',
-        currency_type: 'sender',
-        request_amount: 50000,
-      });
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.getOnrampQuote({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountFiat: 50000,
+        }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.createOnramp({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountFiat: 50000,
+        }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.getOfframpQuote({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          amountUsdc: 1000000,
+        }),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.createOfframp({
+          userId: 'u1',
+          bankAccountId: 'ba1',
+          senderWalletAddress: 'GABC',
+          amountUsdc: 1000000,
+        }),
+      ).rejects.toThrow(NotFoundException);
+
+      const wheres = mockPrisma.blindPayReceiver.findUnique.mock.calls.map(
+        ([args]: [{ where: unknown }]) => args.where,
+      );
+      expect(wheres).toEqual(
+        Array(4).fill({ userId_country: { userId: 'u1', country: 'BR' } }),
+      );
+      expect(mockPrisma.blindPayReceiver.findMany).not.toHaveBeenCalled();
+      expect(mockBlindPayService.createPayinQuote).not.toHaveBeenCalled();
+      expect(mockBlindPayService.createPayoutQuote).not.toHaveBeenCalled();
     });
 
     it('BR segue mandando pix, sem payer_rules', async () => {

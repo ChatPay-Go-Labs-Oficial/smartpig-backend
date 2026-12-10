@@ -63,6 +63,7 @@ export class RampReconciliationJob {
       await this.expireUnsignedWithdrawals();
       await this.reconcileDeposits();
       await this.reconcileWithdrawals();
+      await this.settleUnconfirmedSends();
     } finally {
       this.running = false;
     }
@@ -91,12 +92,39 @@ export class RampReconciliationJob {
     );
   }
 
+  /**
+   * Saque com o envio marcado e sem resultado (a rede ou a BlindPay não
+   * respondeu, ou o processo caiu): confere a transação na rede.
+   */
+  private async settleUnconfirmedSends(): Promise<void> {
+    const sending = await this.prisma.offrampTransaction.findMany({
+      where: {
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: { not: null },
+        updatedAt: { lt: new Date(Date.now() - QUIET_MS) },
+      },
+      orderBy: { updatedAt: 'asc' },
+      take: BATCH,
+    });
+    for (const txn of sending) {
+      try {
+        await this.orders.settleWithdrawalSend(txn);
+      } catch (err) {
+        this.logger.warn(
+          `Saque ${txn.id}: falha ao conferir o envio: ${message(err)}`,
+        );
+      }
+    }
+  }
+
   private async expireUnsignedWithdrawals(): Promise<void> {
     const stale = await this.prisma.offrampTransaction.findMany({
       where: {
         status: { in: UNSIGNED },
         blindpayPayoutId: null,
         etherfuseOrderId: null,
+        // Envio marcado: pode ter saído; quem decide é a conferência.
+        signedDelegationHash: null,
         updatedAt: { lt: new Date(Date.now() - UNSIGNED_TTL_MS) },
       },
       orderBy: { updatedAt: 'asc' },

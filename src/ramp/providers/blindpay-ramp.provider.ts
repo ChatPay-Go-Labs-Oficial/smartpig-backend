@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -54,6 +55,9 @@ const TRANSIENT_CODES = new Set([
  * hoje usam os métodos crus (a resposta delas segue no formato da BlindPay);
  * as neutras, os da interface.
  */
+/** A cotação já virou um pedido no provedor. */
+export const RAMP_QUOTE_USED = 'RAMP_QUOTE_USED';
+
 @Injectable()
 export class BlindPayRampProvider implements RampProviderAdapter {
   readonly id = 'blindpay' as const;
@@ -328,6 +332,18 @@ export class BlindPayRampProvider implements RampProviderAdapter {
         code: 'RAMP_PROVIDER_UNAVAILABLE',
         message:
           'O serviço de pagamento não respondeu. Tente de novo em instantes.',
+      });
+    }
+    // Cada cotação vale um pedido só: a BlindPay recusa a segunda chamada,
+    // também com as duas ao mesmo tempo (conferido no sandbox em 10/12/2026).
+    if (
+      body.upstreamCode === 'QUOTES_ALREADY_USED' ||
+      body.message === 'quote_already_used'
+    ) {
+      return new ConflictException({
+        statusCode: 409,
+        code: RAMP_QUOTE_USED,
+        message: 'Esta cotação já foi usada. Faça uma nova.',
       });
     }
     if (

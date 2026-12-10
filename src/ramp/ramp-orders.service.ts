@@ -26,7 +26,10 @@ import { BlindPayService } from '../blindpay/blindpay.service';
 import type { BlindPayPayerRules } from '../blindpay/dto/blindpay.dto';
 import { RampService } from './ramp.service';
 import { RampCapabilitiesService } from './ramp-capabilities.service';
-import { BlindPayRampProvider } from './providers/blindpay-ramp.provider';
+import {
+  BlindPayRampProvider,
+  RAMP_QUOTE_USED,
+} from './providers/blindpay-ramp.provider';
 import {
   EtherfuseRampProvider,
   depositState,
@@ -38,6 +41,10 @@ import {
 import type { EtherfuseOrder } from '../etherfuse-api/etherfuse-api.types';
 import { RampTransitionsService } from './ramp-transitions.service';
 import { TrustlinesService } from '../wallets/trustlines.service';
+import {
+  StellarService,
+  StellarSubmissionUncertainError,
+} from '../wallets/stellar.service';
 import { receiverWhere } from './kyc-receiver';
 import type {
   ProviderDepositState,
@@ -84,6 +91,13 @@ export interface ManualReconcileResult {
   after: RampStatus;
   changed: boolean;
 }
+
+/**
+ * Cotação já usada no provedor: leituras do depósito gravado pelo outro toque,
+ * e a espera entre elas.
+ */
+const USED_QUOTE_READS = 4;
+const USED_QUOTE_WAIT_MS = 250;
 
 /** Cadastro que libera depósito e saque. */
 const APPROVED_KYC: ReadonlySet<BlindPayKycStatus> = new Set([
@@ -158,6 +172,7 @@ export class RampOrdersService {
     private readonly etherfuseKyc: EtherfuseKycService,
     private readonly transitions: RampTransitionsService,
     private readonly trustlines: TrustlinesService,
+    private readonly stellar: StellarService,
   ) {}
 
   // ─── Depósito ─────────────────────────────────────────────────────────────
@@ -246,13 +261,29 @@ export class RampOrdersService {
     if (etherfuse) {
       await this.assertReceivesUsdc(userId, etherfuse.walletAddress);
     }
-    const deposit = await this.call(provider, () =>
-      provider.createDeposit({
-        rail,
-        quoteRef: quote.providerQuoteId,
-        customerRef: etherfuse?.organizationId,
-      }),
-    );
+    let deposit: Awaited<ReturnType<RampProviderAdapter['createDeposit']>>;
+    try {
+      deposit = await this.call(provider, () =>
+        provider.createDeposit({
+          rail,
+          quoteRef: quote.providerQuoteId,
+          customerRef: etherfuse?.organizationId,
+        }),
+      );
+    } catch (err) {
+      // Cada cotação vale um pedido no provedor. Recusada por já ter sido
+      // usada, ela é do outro toque, que pode estar gravando o depósito agora:
+      // volta o dele. Sem ele, a resposta da primeira chamada se perdeu; a
+      // pessoa faz outra cotação, e o pedido sem registro nunca chega a ela
+      // com instrução de pagamento.
+      if (!isQuoteUsed(err)) throw err;
+      const row = await this.depositOfQuote(quote.id);
+      if (row) return this.toDepositResponse(row);
+      this.logger.warn(
+        `Cotação ${quote.id} já usada no provedor, sem depósito gravado`,
+      );
+      throw err;
+    }
     const instructions = withSourceClabe(deposit.instructions, etherfuse);
     if (!instructions) {
       this.logger.warn(
@@ -459,18 +490,29 @@ export class RampOrdersService {
   ): Promise<RampOrderResponse> {
     const txn = await this.ownWithdrawal(userId, id);
     this.assertNotExpiredWithdrawal(txn);
+    // Envio anterior sem resultado: confere na rede antes de aceitar outro.
+    if (isSending(txn)) {
+      return this.toWithdrawalResponse(await this.settleWithdrawalSend(txn));
+    }
     const provider = this.providerFor(txn.provider);
     if (provider.id === this.etherfuseProvider.id) {
       return this.toWithdrawalResponse(
         await this.sendEtherfuseWithdrawal(txn, provider, signedXdr),
       );
     }
-    const updated = await this.call(provider, () =>
-      this.ramp.submitOfframp(id, userId, {
+    let updated: OfframpTransaction;
+    try {
+      updated = await this.ramp.submitOfframp(id, userId, {
         userId,
         signedDelegationHash: signedXdr,
-      }),
-    );
+      });
+    } catch (err) {
+      // Sem resposta da BlindPay, o envio fica marcado: "processando" até a
+      // conferência, como na Etherfuse.
+      const after = await this.reloadWithdrawal(id);
+      if (isSending(after)) return this.toWithdrawalResponse(after);
+      throw provider.translateError(err);
+    }
     return this.toWithdrawalResponse(updated);
   }
 
@@ -481,6 +523,11 @@ export class RampOrdersService {
   ): Promise<RampOrderResponse> {
     const txn = await this.ownWithdrawal(userId, id);
     this.assertNotExpiredWithdrawal(txn);
+    // Com um envio sem resultado, nada de cotação nova: a anterior pode ter
+    // sido paga.
+    if (isSending(txn)) {
+      return this.toWithdrawalResponse(await this.settleWithdrawalSend(txn));
+    }
     const provider = this.providerFor(txn.provider);
     if (provider.id === this.etherfuseProvider.id) {
       return this.toWithdrawalResponse(
@@ -502,7 +549,13 @@ export class RampOrdersService {
   async getWithdrawal(userId: string, id: string): Promise<RampOrderResponse> {
     let txn = await this.ownWithdrawal(userId, id);
     let estimatedArrival: string | null = null;
-    if (!isFinalRampStatus(txn.status) && txn.etherfuseOrderId) {
+    if (isSending(txn)) {
+      try {
+        txn = await this.settleWithdrawalSend(txn);
+      } catch (err) {
+        this.logger.warn(`Saque ${id}: falha ao conferir o envio na rede`, err);
+      }
+    } else if (!isFinalRampStatus(txn.status) && txn.etherfuseOrderId) {
       try {
         txn = await this.syncWithdrawal(txn, RampEventSource.SYNC);
       } catch (err) {
@@ -759,6 +812,10 @@ export class RampOrdersService {
 
   /**
    * Envia o pagamento assinado (a tesouraria paga a taxa) e grava o pedido.
+   * O pedido (o id da cotação) e a identidade da transação ficam gravados
+   * antes do envio: se ele sair e o processo cair logo depois, a conciliação
+   * confere na rede. Sem resposta da rede, o saque fica "processando" até a
+   * conferência; recusado por ela, nada saiu e a pessoa pode tentar de novo.
    * O segundo toque, com o envio já feito, devolve o estado atual.
    */
   private async sendEtherfuseWithdrawal(
@@ -776,29 +833,113 @@ export class RampOrdersService {
     }
     const quoteRef = txn.blindpayQuoteId;
     const expectedXdr = txn.unsignedDelegationXdr;
-    const sent = await this.call(provider, () =>
-      provider.submitWithdrawal({
+    const txHash = this.stellar.transactionHash(expectedXdr);
+    const sending = await this.claimSend(txn, txHash);
+    if (!sending) return this.reloadWithdrawal(txn.id);
+    try {
+      await provider.submitWithdrawal({
         quoteRef,
         senderAddress: txn.senderWalletAddress,
         signedXdr,
         expectedXdr,
-      }),
+      });
+    } catch (err) {
+      if (err instanceof StellarSubmissionUncertainError) {
+        this.logger.warn(
+          `Saque ${txn.id}: a rede não respondeu ao envio ${txHash}; ` +
+            `a conciliação confere`,
+        );
+        return sending;
+      }
+      await this.releaseSend(txn.id, txHash);
+      throw provider.translateError(err);
+    }
+    return this.markSent(sending);
+  }
+
+  /**
+   * Conferência de um envio sem resultado, pelo hash da transação do usuário.
+   * Entrou e deu certo: o saque segue. Entrou com falha, ou o prazo dela
+   * acabou sem ela entrar: nada saiu, e o saque volta a esperar a assinatura
+   * (renovar e assinar de novo, ou expirar). Ainda no prazo: segue esperando.
+   */
+  async settleWithdrawalSend(
+    txn: OfframpTransaction,
+  ): Promise<OfframpTransaction> {
+    if (!isSending(txn) || !txn.unsignedDelegationXdr) return txn;
+    const xdr = txn.unsignedDelegationXdr;
+    const outcome = await this.stellar.transactionOutcome(
+      this.stellar.transactionHash(xdr),
     );
-    const extra = {
-      etherfuseOrderId: sent.withdrawalRef,
-      signedDelegationHash: sent.txHash ?? null,
-    };
+    if (outcome === 'success') return this.markSent(txn);
+    if (outcome === 'failed' || this.stellar.transactionExpired(xdr)) {
+      this.logger.warn(
+        `Saque ${txn.id}: o envio não saiu (${outcome ?? 'fora do prazo'}); ` +
+          `volta a esperar a assinatura`,
+      );
+      await this.releaseSend(txn.id, txn.signedDelegationHash);
+      return this.reloadWithdrawal(txn.id);
+    }
+    return txn;
+  }
+
+  /** Marca o envio, se ninguém marcou antes e a cotação é a mesma. */
+  private async claimSend(
+    txn: OfframpTransaction,
+    marker: string,
+  ): Promise<OfframpTransaction | null> {
+    const claimed = await this.prisma.offrampTransaction.updateMany({
+      where: {
+        id: txn.id,
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: null,
+        blindpayQuoteId: txn.blindpayQuoteId,
+      },
+      data: { signedDelegationHash: marker },
+    });
+    return claimed.count === 1
+      ? { ...txn, signedDelegationHash: marker }
+      : null;
+  }
+
+  /** Nada saiu da carteira: tira a marca do envio. */
+  private async releaseSend(id: string, marker: string | null): Promise<void> {
+    await this.prisma.offrampTransaction.updateMany({
+      where: {
+        id,
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: marker,
+      },
+      data: { signedDelegationHash: null },
+    });
+  }
+
+  /**
+   * O envio entrou na rede. Na Etherfuse, o pedido nasce com o id da cotação;
+   * na BlindPay, o id do saque chega pelo aviso dela.
+   */
+  private async markSent(txn: OfframpTransaction): Promise<OfframpTransaction> {
+    const etherfuse = txn.provider === this.etherfuseProvider.id;
+    const extra = etherfuse ? { etherfuseOrderId: txn.blindpayQuoteId } : {};
     const moved = await this.transitions.withdrawal(
       txn,
       { status: RampStatus.PROCESSING, source: RampEventSource.APP },
       extra,
     );
-    if (moved.etherfuseOrderId) return moved;
+    if (!etherfuse || moved.etherfuseOrderId) return moved;
     // O dinheiro saiu da carteira: o pedido fica gravado para a conciliação.
     return this.prisma.offrampTransaction.update({
       where: { id: txn.id },
       data: extra,
     });
+  }
+
+  private async reloadWithdrawal(id: string): Promise<OfframpTransaction> {
+    const txn = await this.prisma.offrampTransaction.findUnique({
+      where: { id },
+    });
+    if (!txn) throw this.orderNotFound();
+    return txn;
   }
 
   /** Nova cotação, novo pedido e novo envio a assinar. */
@@ -819,8 +960,13 @@ export class RampOrdersService {
       senderAddress: txn.senderWalletAddress,
       customerRef: account.organizationId,
     });
+    // Com um envio marcado no meio, a cotação anterior pode ter sido paga.
     await this.prisma.offrampTransaction.updateMany({
-      where: { id: txn.id, status: RampStatus.DELEGATION_NEEDED },
+      where: {
+        id: txn.id,
+        status: RampStatus.DELEGATION_NEEDED,
+        signedDelegationHash: null,
+      },
       data: {
         blindpayQuoteId: quote.quoteRef,
         unsignedDelegationXdr: signing.delegationXdr,
@@ -1132,6 +1278,22 @@ export class RampOrdersService {
     });
   }
 
+  /** O depósito gravado pela cotação, esperando um pouco pelo outro toque. */
+  private async depositOfQuote(
+    quoteId: string,
+  ): Promise<OnrampTransaction | null> {
+    for (let read = 1; read <= USED_QUOTE_READS; read++) {
+      const row = await this.prisma.onrampTransaction.findUnique({
+        where: { rampQuoteId: quoteId },
+      });
+      if (row) return row;
+      if (read < USED_QUOTE_READS) {
+        await new Promise((resolve) => setTimeout(resolve, USED_QUOTE_WAIT_MS));
+      }
+    }
+    return null;
+  }
+
   /**
    * Dois toques no "confirmar" chegam juntos: o segundo bate na cotação já
    * usada e devolve o que o primeiro criou, em vez de estourar erro.
@@ -1241,7 +1403,8 @@ export class RampOrdersService {
     estimatedArrival: string | null = null,
   ): RampOrderResponse {
     const rail = railForCurrency(txn.fiatCurrency);
-    const status = toNeutralStatus(txn.status);
+    // Envio feito e ainda sem confirmação da rede: para a pessoa, já saiu.
+    const status = isSending(txn) ? 'processing' : toNeutralStatus(txn.status);
     return {
       id: txn.id,
       direction: 'withdrawal',
@@ -1359,4 +1522,26 @@ function notAtProvider(): ConflictException {
     message:
       'A operação ainda não chegou ao provedor (ex.: saque sem assinatura).',
   });
+}
+
+function isQuoteUsed(err: unknown): boolean {
+  if (!(err instanceof ConflictException)) return false;
+  const body = err.getResponse();
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    (body as { code?: unknown }).code === RAMP_QUOTE_USED
+  );
+}
+
+/**
+ * Saque com o envio marcado e ainda sem confirmação: o hash da transação (ou,
+ * na BlindPay, a assinada) gravado antes de transmitir, e o estado ainda o de
+ * espera da assinatura.
+ */
+export function isSending(txn: OfframpTransaction): boolean {
+  return (
+    txn.status === RampStatus.DELEGATION_NEEDED &&
+    Boolean(txn.signedDelegationHash)
+  );
 }

@@ -5,7 +5,8 @@ import { RampKycService } from '../ramp/kyc.service';
 /**
  * Lembrete do pedido de informação do cadastro: 3 dias antes do prazo, a
  * partir das 9h no fuso do país, se ainda não houver resposta (Figma 43y).
- * Roda de hora em hora; a regra e a chave do aviso ficam no serviço.
+ * Roda de hora em hora; a regra e a chave do aviso ficam no serviço. Antes,
+ * lê de novo o prazo dos pedidos abertos que ficaram sem ele.
  */
 @Injectable()
 export class KycReminderJob {
@@ -19,6 +20,11 @@ export class KycReminderJob {
     if (this.running) return;
     this.running = true;
     try {
+      const filled = await this.kyc.fillMissingRfiDeadlines();
+      if (filled > 0)
+        this.logger.log(
+          `Prazos do pedido de informação recuperados: ${filled}`,
+        );
       const sent = await this.kyc.sendRfiReminders();
       if (sent > 0)
         this.logger.log(`Lembretes do pedido de informação: ${sent}`);

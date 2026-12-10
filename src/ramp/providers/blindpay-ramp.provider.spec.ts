@@ -229,6 +229,17 @@ describe('BlindPayRampProvider', () => {
       });
     });
 
+    it('cotação já usada vira conflito próprio', () => {
+      const err = provider().translateError(
+        upstream({
+          upstreamCode: 'QUOTES_ALREADY_USED',
+          message: 'quote_already_used',
+        }),
+      ) as any;
+      expect(err.getStatus()).toBe(409);
+      expect(err.getResponse()).toMatchObject({ code: 'RAMP_QUOTE_USED' });
+    });
+
     it('recusa do provedor sai com código neutro, sem o código nem os campos dele', () => {
       const err = provider().translateError(
         upstream({

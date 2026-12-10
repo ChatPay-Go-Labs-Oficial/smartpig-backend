@@ -42,3 +42,16 @@ export async function receiverWhere(
     },
   };
 }
+
+/**
+ * O cadastro das rotas de hoje do depósito e do saque (cotação e criação):
+ * sempre o do Brasil. O app das lojas só sabe mostrar o Pix; os outros países
+ * vão pelas rotas neutras, que pedem o país. Uma conta só com cadastro fora do
+ * Brasil não acha cadastro aqui, como quem não tem nenhum.
+ */
+export function legacyReceiverWhere(
+  prisma: Pick<Prisma.TransactionClient, 'blindPayReceiver'>,
+  userId: string,
+): Promise<Prisma.BlindPayReceiverWhereUniqueInput> {
+  return receiverWhere(prisma, userId, DEFAULT_RAMP_COUNTRY);
+}

@@ -62,6 +62,8 @@ const STATUS_MAP: Record<BlindPayKycStatusValue, BlindPayKycStatus> = {
 const REMINDER_DAYS_BEFORE = 3;
 const REMINDER_HOUR = 9;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Pedidos sem prazo lidos de novo por rodada da rotina dos lembretes. */
+const MISSING_DEADLINE_BATCH = 50;
 
 /** O que o app manda para a pré-análise → o tipo da BlindPay. */
 const ANALYZE_TYPE: Record<KycAnalyzeKind, BlindPayAnalyzeType> = {
@@ -406,6 +408,35 @@ export class RampKycService {
   }
 
   // ─── Lembrete do pedido de informação ──────────────────────────────────────
+
+  /**
+   * Pedido aberto sem prazo guardado: a leitura do pedido falhou no aviso, e o
+   * mesmo status não volta a lê-lo. A rotina dos lembretes tenta de novo antes
+   * de cada rodada, para o lembrete não depender de a pessoa abrir o app.
+   * Devolve quantos prazos foram gravados.
+   */
+  async fillMissingRfiDeadlines(): Promise<number> {
+    const missing = await this.prisma.blindPayReceiver.findMany({
+      where: { kycStatus: { in: RFI_STATUSES }, rfiExpiresAt: null },
+      select: { id: true, blindpayReceiverId: true },
+      orderBy: { updatedAt: 'asc' },
+      take: MISSING_DEADLINE_BATCH,
+    });
+    let filled = 0;
+    for (const receiver of missing) {
+      try {
+        const rfi = await this.blindpay.getRfi(receiver.blindpayReceiverId);
+        if (!parseDate(rfi?.expires_at)) continue;
+        await this.saveRfiDeadline(receiver.id, rfi);
+        filled++;
+      } catch (err) {
+        this.logger.warn(
+          `Prazo do pedido de ${receiver.blindpayReceiverId} não lido: ${errorMessage(err)}`,
+        );
+      }
+    }
+    return filled;
+  }
 
   /**
    * Lembrete 3 dias antes do prazo do pedido de informação, a partir das 9h no
