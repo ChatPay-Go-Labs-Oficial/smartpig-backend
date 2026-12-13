@@ -132,6 +132,13 @@ describe('RampReconciliationJob', () => {
       OR: [
         { blindpayPayoutId: { not: null } },
         { etherfuseOrderId: { not: null } },
+        // Saiu da carteira sem o id da BlindPay: achado pela cotação.
+        {
+          provider: 'blindpay',
+          blindpayQuoteId: { not: null },
+          signedDelegationHash: { not: null },
+          status: { in: [RampStatus.PROCESSING, RampStatus.ON_HOLD] },
+        },
       ],
     });
   });

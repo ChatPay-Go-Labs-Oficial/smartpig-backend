@@ -24,6 +24,37 @@ import {
 } from './ramp-rails';
 import { UpdateRampRouteConfigDto } from './dto/ramp-capabilities.dto';
 
+/**
+ * Barra o valor fora dos limites da rota (em centavos de dólar), nas rotas
+ * novas e nas de hoje.
+ */
+export function assertRouteLimits(
+  route: RampRouteConfig,
+  usdCents: number,
+): void {
+  const usd = new Prisma.Decimal(usdCents).div(100);
+  const details = {
+    minUsd: route.minUsd.toFixed(2),
+    maxUsd: route.maxUsd.toFixed(2),
+  };
+  if (usd.lessThan(route.minUsd)) {
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'RAMP_AMOUNT_BELOW_MIN',
+      message: `O valor mínimo é US$ ${details.minUsd}.`,
+      details,
+    });
+  }
+  if (usd.greaterThan(route.maxUsd)) {
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'RAMP_AMOUNT_ABOVE_MAX',
+      message: `O valor máximo é US$ ${details.maxUsd}.`,
+      details,
+    });
+  }
+}
+
 /** Provedores que atendem rotas de rampa. A Etherfuse, só no México. */
 export const RAMP_PROVIDERS = ['blindpay', 'etherfuse'] as const;
 export type RampProvider = (typeof RAMP_PROVIDERS)[number];

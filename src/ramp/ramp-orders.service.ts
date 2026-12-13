@@ -25,7 +25,10 @@ import { PrismaService } from '../infra/prisma/prisma.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
 import type { BlindPayPayerRules } from '../blindpay/dto/blindpay.dto';
 import { RampService } from './ramp.service';
-import { RampCapabilitiesService } from './ramp-capabilities.service';
+import {
+  RampCapabilitiesService,
+  assertRouteLimits,
+} from './ramp-capabilities.service';
 import {
   BlindPayRampProvider,
   RAMP_QUOTE_USED,
@@ -205,7 +208,7 @@ export class RampOrdersService {
         customerRef: etherfuse?.organizationId,
       }),
     );
-    this.assertLimits(route, quote.usdCents);
+    assertRouteLimits(route, quote.usdCents);
 
     const saved = await this.prisma.rampQuote.create({
       data: {
@@ -273,16 +276,32 @@ export class RampOrdersService {
     } catch (err) {
       // Cada cotação vale um pedido no provedor. Recusada por já ter sido
       // usada, ela é do outro toque, que pode estar gravando o depósito agora:
-      // volta o dele. Sem ele, a resposta da primeira chamada se perdeu; a
-      // pessoa faz outra cotação, e o pedido sem registro nunca chega a ela
-      // com instrução de pagamento.
+      // volta o dele. Sem ele, a resposta da primeira chamada se perdeu: o
+      // pedido é achado entre os do cliente e gravado agora, com a instrução
+      // de pagamento.
       if (!isQuoteUsed(err)) throw err;
       const row = await this.depositOfQuote(quote.id);
       if (row) return this.toDepositResponse(row);
+      const found =
+        provider.id === this.blindpayProvider.id
+          ? await this.call(provider, () =>
+              this.blindpayProvider.findDeposit({
+                rail,
+                quoteRef: quote.providerQuoteId,
+                customerRef: receiver.blindpayReceiverId,
+              }),
+            )
+          : null;
+      if (!found) {
+        this.logger.warn(
+          `Cotação ${quote.id} já usada no provedor, sem depósito achado`,
+        );
+        throw err;
+      }
       this.logger.warn(
-        `Cotação ${quote.id} já usada no provedor, sem depósito gravado`,
+        `Cotação ${quote.id} já usada: depósito ${found.depositRef} achado no provedor`,
       );
-      throw err;
+      deposit = found;
     }
     const instructions = withSourceClabe(deposit.instructions, etherfuse);
     if (!instructions) {
@@ -369,7 +388,7 @@ export class RampOrdersService {
     const usdCents = toMinor(dto.amountUsd);
     if (usdCents === 0) throw zeroAmount('amountUsd');
     // No saque, o valor em dólar já é conhecido: confere antes do provedor.
-    this.assertLimits(route, usdCents);
+    assertRouteLimits(route, usdCents);
     const etherfuse = await this.readyEtherfuse(provider, userId);
     if (etherfuse) assertSameClabe(bankAccount, etherfuse);
 
@@ -798,7 +817,10 @@ export class RampOrdersService {
   private async readWithdrawalAtProvider(
     txn: OfframpTransaction,
   ): Promise<ProviderWithdrawalState | null> {
-    const ref = txn.blindpayPayoutId ?? txn.etherfuseOrderId;
+    const ref =
+      txn.blindpayPayoutId ??
+      txn.etherfuseOrderId ??
+      (await this.recoverBlindPayPayout(txn));
     if (!ref) return null;
     const provider = this.providerFor(txn.provider);
     const account = await this.etherfuseCustomer(provider, txn.userId);
@@ -806,6 +828,42 @@ export class RampOrdersService {
       withdrawalRef: ref,
       customerRef: account?.organizationId,
     });
+  }
+
+  /**
+   * Saque da BlindPay que saiu da carteira sem o id dela gravado: a resposta
+   * do envio e o aviso se perderam. A cotação vale um saque só e o acha entre
+   * os do cliente; o id fica gravado, e a conferência segue pelo caminho de
+   * sempre.
+   */
+  private async recoverBlindPayPayout(
+    txn: OfframpTransaction,
+  ): Promise<string | null> {
+    if (
+      txn.provider !== this.blindpayProvider.id ||
+      !txn.blindpayQuoteId ||
+      !txn.signedDelegationHash
+    ) {
+      return null;
+    }
+    const receiver = await this.prisma.blindPayReceiver.findUnique({
+      where: { id: txn.receiverId },
+      select: { blindpayReceiverId: true },
+    });
+    if (!receiver) return null;
+    const payoutId = await this.blindpayProvider.findWithdrawalRef({
+      quoteRef: txn.blindpayQuoteId,
+      customerRef: receiver.blindpayReceiverId,
+    });
+    if (!payoutId) return null;
+    await this.prisma.offrampTransaction.updateMany({
+      where: { id: txn.id, blindpayPayoutId: null },
+      data: { blindpayPayoutId: payoutId },
+    });
+    this.logger.warn(
+      `Saque ${txn.id}: saque ${payoutId} achado na BlindPay pela cotação`,
+    );
+    return payoutId;
   }
 
   // ─── Saque pela Etherfuse ─────────────────────────────────────────────────
@@ -1194,30 +1252,6 @@ export class RampOrdersService {
       receiver.blindpayReceiverId,
     );
     return customer.email ?? '';
-  }
-
-  private assertLimits(route: RampRouteConfig, usdCents: number): void {
-    const usd = new Prisma.Decimal(usdCents).div(100);
-    const details = {
-      minUsd: route.minUsd.toFixed(2),
-      maxUsd: route.maxUsd.toFixed(2),
-    };
-    if (usd.lessThan(route.minUsd)) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'RAMP_AMOUNT_BELOW_MIN',
-        message: `O valor mínimo é US$ ${details.minUsd}.`,
-        details,
-      });
-    }
-    if (usd.greaterThan(route.maxUsd)) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'RAMP_AMOUNT_ABOVE_MAX',
-        message: `O valor máximo é US$ ${details.maxUsd}.`,
-        details,
-      });
-    }
   }
 
   private async ownQuote(

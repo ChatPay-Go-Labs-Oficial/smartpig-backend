@@ -12,6 +12,7 @@ import {
 } from '../../blindpay/blindpay.errors';
 import type {
   BlindPayPayerRules,
+  BlindPayPayin,
   BlindPayPayinQuote,
   BlindPayPayoutQuote,
   CreatePayinQuoteParams,
@@ -244,12 +245,31 @@ export class BlindPayRampProvider implements RampProviderAdapter {
     const payin = await this.blindpay.createPayinStellar({
       payin_quote_id: params.quoteRef,
     });
-    return {
-      depositRef: payin.id,
-      status: mapPayinStatus(payin.status, payin.tracking_payment?.step),
-      instructions: extractPaymentInstructions(params.rail.payinMethod, payin),
-      pixCode: params.rail.payinMethod === 'pix' ? payin.pix_code : null,
-    };
+    return createdDeposit(params.rail, payin);
+  }
+
+  /**
+   * O depósito criado com esta cotação, quando a resposta da criação se
+   * perdeu. A cotação vale um pedido só, e ele está entre os do cliente.
+   */
+  async findDeposit(params: {
+    rail: RampRail;
+    quoteRef: string;
+    customerRef: string;
+  }) {
+    const payins = await this.blindpay.listPayins(params.customerRef);
+    const found = payins.find((p) => p.payin_quote_id === params.quoteRef);
+    if (!found) return null;
+    return createdDeposit(params.rail, await this.blindpay.getPayin(found.id));
+  }
+
+  /** O saque criado com esta cotação, entre os do cliente. */
+  async findWithdrawalRef(params: {
+    quoteRef: string;
+    customerRef: string;
+  }): Promise<string | null> {
+    const payouts = await this.blindpay.listPayouts(params.customerRef);
+    return payouts.find((p) => p.quote_id === params.quoteRef)?.id ?? null;
   }
 
   async getDeposit(params: {
@@ -384,4 +404,14 @@ export class BlindPayRampProvider implements RampProviderAdapter {
 
 function minorRateToWhole(rate: number): number {
   return Math.round(rate * 10_000) / 1_000_000;
+}
+
+/** O depósito na forma da interface neutra, como a criação devolve. */
+function createdDeposit(rail: RampRail, payin: BlindPayPayin) {
+  return {
+    depositRef: payin.id,
+    status: mapPayinStatus(payin.status, payin.tracking_payment?.step),
+    instructions: extractPaymentInstructions(rail.payinMethod, payin),
+    pixCode: rail.payinMethod === 'pix' ? payin.pix_code : null,
+  };
 }

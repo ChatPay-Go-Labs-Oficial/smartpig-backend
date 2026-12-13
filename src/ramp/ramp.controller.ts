@@ -571,11 +571,8 @@ export class RampController {
     } else if (event === 'customer.new' || event === 'customer.update') {
       // Único aviso proativo de aprovação, rejeição ou abertura de RFI.
       // `id` aqui é o customer da BlindPay (`re_...`), não o id local.
-      await this.kycService.applyWebhookStatus(
-        body['id'] as string,
-        body['kyc_status'] as string | undefined,
-        body['kyc_warnings'] ?? body['fraud_warnings'],
-      );
+      // A situação é lida na BlindPay, não no corpo do aviso.
+      await this.kycService.applyWebhookStatus(body['id'] as string);
     }
 
     await this.webhookEvents.markProcessed(claim);

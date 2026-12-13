@@ -4,6 +4,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BlindPayKycStatus } from '@prisma/client';
 import { isReminderTime, RampKycService } from './kyc.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
+import { BlindPayUpstreamError } from '../blindpay/blindpay.errors';
 import { PrismaService } from '../infra/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -453,8 +454,14 @@ describe('RampKycService', () => {
         blindpayReceiverId: 're_1',
         country: 'BR',
       });
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
 
-      await service.applyWebhookStatus('re_1', 'approved', null);
+      await service.applyWebhookStatus('re_1');
+
+      expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
+        where: { blindpayReceiverId: 're_1' },
+      });
+      expect(mockBlindPay.getReceiver).toHaveBeenCalledWith('re_1');
 
       expect(mockPrisma.user.update).toHaveBeenCalledWith({
         where: { id: 'user_1' },
@@ -470,8 +477,9 @@ describe('RampKycService', () => {
         country: 'BR',
         kycStatus: BlindPayKycStatus.VERIFYING,
       });
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
 
-      await service.applyWebhookStatus('re_1', 'approved', null);
+      await service.applyWebhookStatus('re_1');
 
       expect(mockNotifications.notify).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -493,8 +501,9 @@ describe('RampKycService', () => {
         country: 'BR',
         kycStatus: BlindPayKycStatus.APPROVED,
       });
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
 
-      await service.applyWebhookStatus('re_1', 'approved', null);
+      await service.applyWebhookStatus('re_1');
 
       expect(mockNotifications.notify).not.toHaveBeenCalled();
     });
@@ -508,17 +517,84 @@ describe('RampKycService', () => {
         kycStatus: BlindPayKycStatus.VERIFYING,
       });
 
-      await service.applyWebhookStatus('re_1', 'pending_review', null);
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'pending_review',
+      });
+
+      await service.applyWebhookStatus('re_1');
 
       expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('vale a situação lida na BlindPay, não a do aviso: entrega antiga não volta atrás', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_1',
+        userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
+        kycStatus: BlindPayKycStatus.APPROVED,
+      });
+      // Um "verifying" antigo chega depois da aprovação; a BlindPay segue
+      // dizendo "approved".
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
+
+      await service.applyWebhookStatus('re_1');
+
+      expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            kycStatus: BlindPayKycStatus.APPROVED,
+          }),
+        }),
+      );
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('sem conseguir ler na BlindPay, o erro sobe e nada é gravado', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_1',
+        userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
+        kycStatus: BlindPayKycStatus.VERIFYING,
+      });
+      mockBlindPay.getReceiver.mockRejectedValue(new Error('timeout'));
+
+      // O aviso não fica como processado e a BlindPay entrega de novo.
+      await expect(service.applyWebhookStatus('re_1')).rejects.toThrow(
+        'timeout',
+      );
+      expect(mockPrisma.blindPayReceiver.update).not.toHaveBeenCalled();
+      expect(mockNotifications.notify).not.toHaveBeenCalled();
+    });
+
+    it('cliente que não existe mais na BlindPay: nada muda, sem erro', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'loc_1',
+        userId: 'user_1',
+        blindpayReceiverId: 're_1',
+        country: 'BR',
+        kycStatus: BlindPayKycStatus.APPROVED,
+      });
+      mockBlindPay.getReceiver.mockRejectedValue(
+        new BlindPayUpstreamError({
+          statusCode: 404,
+          code: 'BLINDPAY_NOT_FOUND',
+          message: 'not found',
+        }),
+      );
+
+      await expect(service.applyWebhookStatus('re_1')).resolves.toBeUndefined();
+      expect(mockPrisma.blindPayReceiver.update).not.toHaveBeenCalled();
     });
 
     it('ignores webhooks for customers it does not know', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.applyWebhookStatus('re_unknown', 'approved', null),
+        service.applyWebhookStatus('re_unknown'),
       ).resolves.toBeUndefined();
+      expect(mockBlindPay.getReceiver).not.toHaveBeenCalled();
       expect(mockPrisma.blindPayReceiver.update).not.toHaveBeenCalled();
     });
   });
@@ -801,11 +877,15 @@ describe('RampKycService', () => {
     });
 
     it('recusa com um item: "ação necessária" com o nome do documento', async () => {
-      mockBlindPay.getReceiver.mockResolvedValue({ id_doc_type: 'ID_CARD' });
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'rejected',
+        kyc_warnings: [
+          { code: 'DOCUMENT_FRONT_MISSING', message: 'front missing' },
+        ],
+        id_doc_type: 'ID_CARD',
+      });
 
-      await service.applyWebhookStatus('re_1', 'rejected', [
-        { code: 'DOCUMENT_FRONT_MISSING', message: 'front missing' },
-      ]);
+      await service.applyWebhookStatus('re_1');
 
       const input = notifyInput();
       expect(input).toMatchObject({
@@ -822,25 +902,28 @@ describe('RampKycService', () => {
       );
     });
 
-    it('recusa com vários itens não busca o documento', async () => {
-      await service.applyWebhookStatus('re_1', 'rejected', [
-        { code: 'GLARE_DETECTED' },
-        { code: 'FACE_BLUR' },
-      ]);
+    it('recusa com vários itens: lê o cadastro uma vez só', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'rejected',
+        kyc_warnings: [{ code: 'GLARE_DETECTED' }, { code: 'FACE_BLUR' }],
+      });
 
-      expect(mockBlindPay.getReceiver).not.toHaveBeenCalled();
+      await service.applyWebhookStatus('re_1');
+
+      expect(mockBlindPay.getReceiver).toHaveBeenCalledTimes(1);
       expect(notifyInput().type).toBe('KYC_ACTION_REQUIRED');
       expect(notifyInput().localized('pt-BR').body).toBe(
         'É necessário reenviar alguns itens do cadastro.',
       );
     });
 
-    it('sem conseguir ler o cadastro, avisa com "do documento"', async () => {
-      mockBlindPay.getReceiver.mockRejectedValue(new Error('timeout'));
+    it('cadastro sem o tipo do documento: avisa com "do documento"', async () => {
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'rejected',
+        kyc_warnings: [{ code: 'DOCUMENT_BACK_MISSING' }],
+      });
 
-      await service.applyWebhookStatus('re_1', 'rejected', [
-        { code: 'DOCUMENT_BACK_MISSING' },
-      ]);
+      await service.applyWebhookStatus('re_1');
 
       expect(notifyInput().localized('pt-BR').body).toBe(
         'É necessário enviar uma nova foto do verso do documento.',
@@ -850,7 +933,11 @@ describe('RampKycService', () => {
     it('fraude, motivo desconhecido ou sem aviso: "não aprovado"', async () => {
       for (const warnings of [[{ code: 'FAKE_ID' }], [{ code: 'NEW' }], null]) {
         mockNotifications.notify.mockClear();
-        await service.applyWebhookStatus('re_1', 'rejected', warnings);
+        mockBlindPay.getReceiver.mockResolvedValue({
+          kyc_status: 'rejected',
+          kyc_warnings: warnings,
+        });
+        await service.applyWebhookStatus('re_1');
         expect(notifyInput()).toMatchObject({
           type: 'KYC_REJECTED',
           dedupeKey: 'kyc:re_1:REJECTED',
@@ -866,8 +953,9 @@ describe('RampKycService', () => {
         ...RECEIVER,
         country: 'MX',
       });
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
 
-      await service.applyWebhookStatus('re_1', 'approved', null);
+      await service.applyWebhookStatus('re_1');
 
       expect(notifyInput().type).toBe('KYC_APPROVED');
       expect(notifyInput().localized('es')).toEqual({
@@ -897,8 +985,11 @@ describe('RampKycService', () => {
         status: 'pending',
         expires_at: '2026-12-26T15:00:00.000Z',
       });
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'compliance_request',
+      });
 
-      await service.applyWebhookStatus('re_1', 'compliance_request', null);
+      await service.applyWebhookStatus('re_1');
 
       expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith({
         where: { id: 'loc_1' },
@@ -952,15 +1043,20 @@ describe('RampKycService', () => {
         ...RECEIVER,
         kycStatus: BlindPayKycStatus.COMPLIANCE_REQUEST,
       });
+      mockBlindPay.getReceiver.mockResolvedValue({
+        kyc_status: 'approved_rfi',
+      });
+      mockBlindPay.getRfi.mockResolvedValue(null);
 
-      await service.applyWebhookStatus('re_1', 'approved_rfi', null);
+      await service.applyWebhookStatus('re_1');
 
       expect(mockNotifications.notify).not.toHaveBeenCalled();
-      expect(mockBlindPay.getRfi).not.toHaveBeenCalled();
     });
 
     it('fora do pedido de informação, o prazo é apagado', async () => {
-      await service.applyWebhookStatus('re_1', 'approved', null);
+      mockBlindPay.getReceiver.mockResolvedValue({ kyc_status: 'approved' });
+
+      await service.applyWebhookStatus('re_1');
 
       expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith(
         expect.objectContaining({
