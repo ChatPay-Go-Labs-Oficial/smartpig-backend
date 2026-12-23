@@ -63,6 +63,16 @@ const RESUBMIT_DTO = {
   taxId: '12345678900',
   // Aceite novo: o do cadastro recusado (`to_abc`) não pode ser reaproveitado.
   tosId: 'to_new',
+  nationality: 'BR' as const,
+  idDocNumber: 'BR-TEST-DOC',
+  sourceOfFundsDocType: 'salary' as const,
+  sourceOfWealth: 'salary_or_wages' as const,
+  occupation: 'Employee',
+  estimatedAnnualRevenue: '0_99999' as const,
+  accountPurpose: 'investment_purposes' as const,
+  expectedMonthlyVolume: 'under_1k' as const,
+  proofOfAddressDocType: 'UTILITY_BILL' as const,
+  proofOfAddressDocFile: 'https://files.example.com/proof.pdf',
 };
 
 describe('RampKycService', () => {

@@ -6,6 +6,7 @@ import { HttpException, HttpStatus, Logger } from '@nestjs/common';
  */
 export type BlindPayErrorCode =
   | 'BLINDPAY_VALIDATION'
+  | 'BLINDPAY_WALLET_DECLARATION_REQUIRED'
   | 'BLINDPAY_NOT_FOUND'
   | 'BLINDPAY_CONFLICT'
   | 'BLINDPAY_UNAUTHORIZED'
@@ -141,6 +142,26 @@ export function mapBlindPayError(error: unknown): never {
         typeof (data as Record<string, unknown>)['code'] === 'string'
           ? ((data as Record<string, unknown>)['code'] as string)
           : undefined;
+
+      const walletCodes = new Set([
+        'sender_wallet_not_registered',
+        'sender_wallet_owner_info_missing',
+        'payin_wallet_owner_info_missing',
+        'wallet_purpose_missing',
+        'offramp_wallet_purpose_missing',
+      ]);
+      if (
+        upstreamStatus === 400 &&
+        (walletCodes.has(upstreamCode ?? '') || walletCodes.has(message))
+      ) {
+        throw new BlindPayUpstreamError({
+          statusCode: 409,
+          code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED',
+          message:
+            'Confirme a titularidade e as finalidades da carteira antes de usar o Pix.',
+          upstreamCode: upstreamCode ?? message,
+        });
+      }
 
       // O payload cru só vai para o log — a resposta ao cliente carrega a
       // mensagem já extraída, sem JSON.stringify de objeto desconhecido.

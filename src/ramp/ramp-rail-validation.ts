@@ -1,3 +1,10 @@
+import {
+  NATIONALITIES,
+  SOURCE_OF_WEALTH_TYPES,
+  ANNUAL_REVENUE_BANDS,
+  ACCOUNT_PURPOSES,
+  MONTHLY_VOLUME_BANDS,
+} from '../blindpay/dto/compliance';
 import { BadRequestException } from '@nestjs/common';
 import {
   SPEI_PROTOCOLS,
@@ -33,6 +40,7 @@ import {
 export type RampRailErrorCode =
   | 'RAMP_COUNTRY_UNSUPPORTED'
   | 'RECEIVER_COUNTRY_MISMATCH'
+  | 'BLINDPAY_KYC_PROFILE_REQUIRED'
   | 'KYC_ENHANCED_FIELDS_REQUIRED'
   | 'KYC_ID_DOC_TYPE_NOT_ALLOWED'
   | 'BANK_ACCOUNT_DETAILS_REQUIRED'
@@ -108,6 +116,14 @@ export function rowCurrency(row: { fiatCurrency?: string | null }): string {
 /** Campos do DTO de receiver que os helpers leem (CreateReceiverDto satisfaz). */
 export interface ReceiverInput {
   email: string;
+  nationality?: (typeof NATIONALITIES)[number];
+  idDocNumber?: string;
+  sourceOfWealth?: (typeof SOURCE_OF_WEALTH_TYPES)[number];
+  occupation?: string;
+  estimatedAnnualRevenue?: (typeof ANNUAL_REVENUE_BANDS)[number];
+  accountPurpose?: (typeof ACCOUNT_PURPOSES)[number];
+  accountPurposeOther?: string;
+  expectedMonthlyVolume?: (typeof MONTHLY_VOLUME_BANDS)[number];
   type?: 'individual' | 'business';
   kycType?: 'light' | 'standard' | 'enhanced';
   firstName?: string;
@@ -210,11 +226,45 @@ export function assertIdDocAllowed(
   }
 }
 
+/** New individual customers only. Nationality is not the ramp/residence country. */
+export function assertIndividualKycProfile(dto: ReceiverInput): void {
+  if ((dto.type ?? 'individual') !== 'individual') return;
+  const fields: Record<string, string> = {};
+  const required = (key: keyof ReceiverInput) => {
+    if (isBlank(dto[key])) fields[key] = 'Obrigatório para o cadastro.';
+  };
+  required('nationality');
+  required('idDocNumber');
+  if (dto.nationality && !NATIONALITIES.includes(dto.nationality))
+    fields.nationality = 'Nacionalidade inválida.';
+  if (dto.nationality === 'BR') {
+    for (const key of [
+      'sourceOfFundsDocType',
+      'sourceOfWealth',
+      'occupation',
+      'estimatedAnnualRevenue',
+      'accountPurpose',
+      'expectedMonthlyVolume',
+      'proofOfAddressDocType',
+      'proofOfAddressDocFile',
+    ] as const)
+      required(key);
+  }
+  if (dto.accountPurpose === 'other') required('accountPurposeOther');
+  if (Object.keys(fields).length)
+    throw railError(
+      'BLINDPAY_KYC_PROFILE_REQUIRED',
+      'Complete os dados de identificação e perfil solicitados pela BlindPay.',
+      fields,
+    );
+}
+
 export function buildReceiverParams(
   dto: ReceiverInput,
   rail: RampRail,
   kycType: 'standard' | 'enhanced',
 ): CreateReceiverParams {
+  assertIndividualKycProfile(dto);
   return {
     type: dto.type ?? 'individual',
     kyc_type: kycType,
@@ -229,6 +279,17 @@ export function buildReceiverParams(
     state_province_region: dto.stateProvinceRegion,
     postal_code: dto.postalCode,
     date_of_birth: dto.dateOfBirth,
+    nationality: dto.nationality,
+    id_doc_number: dto.idDocNumber?.trim(),
+    source_of_wealth: dto.sourceOfWealth,
+    occupation: dto.occupation?.trim(),
+    estimated_annual_revenue: dto.estimatedAnnualRevenue,
+    account_purpose: dto.accountPurpose,
+    account_purpose_other:
+      dto.accountPurpose === 'other'
+        ? dto.accountPurposeOther?.trim()
+        : undefined,
+    expected_monthly_volume: dto.expectedMonthlyVolume,
     id_doc_country: normalizeCountry(dto.idDocCountry),
     id_doc_type: dto.idDocType,
     selfie_file: dto.selfieFileUrl,

@@ -1,3 +1,13 @@
+import {
+  NATIONALITIES,
+  SOURCE_OF_WEALTH_TYPES,
+  ANNUAL_REVENUE_BANDS,
+  ACCOUNT_PURPOSES,
+  MONTHLY_VOLUME_BANDS,
+  type WalletPurpose,
+  type WalletOwnerType,
+} from './compliance';
+
 // ─── Enums confirmados nos tipos do SDK oficial (@blindpay/node 6.2.1) ───────
 
 export const SPEI_PROTOCOLS = ['clabe', 'debitcard', 'phonenum'] as const;
@@ -65,6 +75,15 @@ export interface CreateReceiverParams {
   postal_code?: string;
   date_of_birth?: string;
   id_doc_country?: string;
+  nationality?: (typeof NATIONALITIES)[number];
+  id_doc_number?: string;
+  source_of_wealth?: (typeof SOURCE_OF_WEALTH_TYPES)[number];
+  occupation?: string;
+  estimated_annual_revenue?: (typeof ANNUAL_REVENUE_BANDS)[number];
+  account_purpose?: (typeof ACCOUNT_PURPOSES)[number];
+  account_purpose_other?: string;
+  expected_monthly_volume?: (typeof MONTHLY_VOLUME_BANDS)[number];
+
   id_doc_type?: 'PASSPORT' | 'ID_CARD' | 'DRIVERS';
   selfie_file?: string;
   id_doc_front_file?: string;
@@ -268,22 +287,42 @@ export interface CreateBlockchainWalletParams {
   network: 'stellar' | 'stellar_testnet';
   address?: string;
   is_account_abstraction?: boolean;
-  /**
-   * Declara se o usuário detém a chave privada da wallet. Obrigatório para
-   * customers brasileiros desde 10/10/2026 (Resolução BCB 588, que obriga a
-   * BlindPay a reportar transferências a partir de US$ 10.000 de/para wallets
-   * auto-custodiadas); sem o campo a API devolve 400
-   * `WALLETS_SELF_CUSTODY_REQUIRED`.
-   *
-   * Omitir usa o default do service (`true`), que é o que vale para toda wallet
-   * que registramos — ver `BlindPayService.createBlockchainWallet`.
-   */
+  /** Never default this retired property for a fresh wallet. */
   is_self_custody?: boolean;
+  owner_type?: WalletOwnerType;
+  payin_purpose?: WalletPurpose;
+  payout_purpose?: WalletPurpose;
+  psav?: string;
+  exchange_name?: string;
+  country?: string;
+  holder_type?: 'individual' | 'business';
+  holder_relationship?: 'same_economic_group' | 'other';
 }
+
+export type WalletDeclaration = Pick<
+  CreateBlockchainWalletParams,
+  | 'owner_type'
+  | 'payin_purpose'
+  | 'payout_purpose'
+  | 'psav'
+  | 'exchange_name'
+  | 'country'
+  | 'holder_type'
+  | 'holder_relationship'
+>;
 
 export interface BlindPayBlockchainWallet {
   id: string;
-  receiver_id: string;
+  receiver_id?: string;
+  customer_id?: string;
+  owner_type?: WalletOwnerType | null;
+  payin_purpose?: WalletPurpose | null;
+  payout_purpose?: WalletPurpose | null;
+  psav?: string | null;
+  exchange_name?: string | null;
+  country?: string | null;
+  holder_type?: 'individual' | 'business' | null;
+  holder_relationship?: 'same_economic_group' | 'other' | null;
   name: string;
   network: string;
   address: string | null;

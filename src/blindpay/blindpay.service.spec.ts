@@ -101,13 +101,7 @@ describe('BlindPayService.deleteCustomer', () => {
 });
 
 describe('BlindPayService.createBlockchainWallet', () => {
-  /**
-   * Desde 10/10/2026 a BlindPay rejeita o registro de wallet de customer
-   * brasileiro sem `is_self_custody` (400 `WALLETS_SELF_CUSTODY_REQUIRED`).
-   * Quem registramos é sempre a embedded wallet do próprio usuário, então o
-   * default precisa sair no corpo mesmo quando o caller não diz nada.
-   */
-  it('declares self-custody by default, which BR customers require', async () => {
+  it('does not silently declare self-custody when the caller sends no answers', async () => {
     const { service, http } = createService();
     http.post = jest.fn().mockResolvedValue({ data: { id: 'bw_1' } });
 
@@ -123,7 +117,6 @@ describe('BlindPayService.createBlockchainWallet', () => {
         name: 'Stellar wallet for Maria',
         network: 'stellar_testnet',
         is_account_abstraction: true,
-        is_self_custody: true,
         address: 'GABC',
       },
     );
