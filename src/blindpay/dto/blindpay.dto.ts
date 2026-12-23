@@ -1,3 +1,13 @@
+import {
+  NATIONALITIES,
+  SOURCE_OF_FUNDS_TYPES,
+  SOURCE_OF_WEALTH_TYPES,
+  ANNUAL_REVENUE_BANDS,
+  ACCOUNT_PURPOSES,
+  MONTHLY_VOLUME_BANDS,
+  PROOF_OF_ADDRESS_TYPES,
+} from './kyc-profile';
+
 // ─── Receivers ───────────────────────────────────────────────────────────────
 
 export interface CreateReceiverParams {
@@ -18,6 +28,17 @@ export interface CreateReceiverParams {
   postal_code?: string;
   date_of_birth?: string;
   id_doc_country?: string;
+  nationality?: (typeof NATIONALITIES)[number];
+  id_doc_number?: string;
+  source_of_funds_doc_type?: (typeof SOURCE_OF_FUNDS_TYPES)[number];
+  source_of_wealth?: (typeof SOURCE_OF_WEALTH_TYPES)[number];
+  occupation?: string;
+  estimated_annual_revenue?: (typeof ANNUAL_REVENUE_BANDS)[number];
+  account_purpose?: (typeof ACCOUNT_PURPOSES)[number];
+  account_purpose_other?: string;
+  expected_monthly_volume?: (typeof MONTHLY_VOLUME_BANDS)[number];
+  proof_of_address_doc_type?: (typeof PROOF_OF_ADDRESS_TYPES)[number];
+  proof_of_address_doc_file?: string;
   id_doc_type?: 'PASSPORT' | 'ID_CARD' | 'DRIVERS';
   selfie_file?: string;
   id_doc_front_file?: string;

@@ -1,3 +1,4 @@
+import { buildBlindPayKycProfile } from './blindpay-kyc-profile';
 import {
   BadRequestException,
   Injectable,
@@ -175,6 +176,7 @@ export class RampService {
       id_doc_front_file: dto.idDocFrontUrl,
       id_doc_back_file: dto.idDocBackUrl,
       tos_id: dto.tosId,
+      ...buildBlindPayKycProfile(dto),
     });
 
     const name =

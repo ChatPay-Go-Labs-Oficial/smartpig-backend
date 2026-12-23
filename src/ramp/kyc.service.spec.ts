@@ -55,6 +55,16 @@ const RESUBMIT_DTO = {
   taxId: '12345678900',
   // Aceite novo: o do cadastro recusado (`to_abc`) não pode ser reaproveitado.
   tosId: 'to_new',
+  nationality: 'BR' as const,
+  idDocNumber: 'TEST-DOC',
+  sourceOfFundsDocType: 'salary' as const,
+  sourceOfWealth: 'salary_or_wages' as const,
+  occupation: 'Employee',
+  estimatedAnnualRevenue: '0_99999' as const,
+  accountPurpose: 'investment_purposes' as const,
+  expectedMonthlyVolume: 'under_1k' as const,
+  proofOfAddressDocType: 'UTILITY_BILL' as const,
+  proofOfAddressDocFile: 'https://example.com/proof.pdf',
 };
 
 describe('RampKycService', () => {
@@ -268,6 +278,22 @@ describe('RampKycService', () => {
 
     // Um `tos_id` "can only ever be linked to one customer", e o reenvio cria
     // um customer novo — o aceite do cadastro recusado já está queimado.
+    it('does not create a new customer when the new required profile is missing', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(
+        REJECTED_RECEIVER,
+      );
+      await expect(
+        service.resubmitReceiver({ ...RESUBMIT_DTO, nationality: undefined }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'BLINDPAY_KYC_PROFILE_REQUIRED',
+          fields: ['nationality'],
+        },
+      });
+      expect(mockBlindPay.createReceiver).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayReceiver.update).not.toHaveBeenCalled();
+    });
+
     it('refuses to resubmit without a fresh ToS acceptance', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(
         REJECTED_RECEIVER,
@@ -292,7 +318,13 @@ describe('RampKycService', () => {
       await service.resubmitReceiver({ ...RESUBMIT_DTO, tosId: 'to_new' });
 
       expect(mockBlindPay.createReceiver).toHaveBeenCalledWith(
-        expect.objectContaining({ tos_id: 'to_new' }),
+        expect.objectContaining({
+          tos_id: 'to_new',
+          nationality: 'BR',
+          id_doc_number: 'TEST-DOC',
+          proof_of_address_doc_file: 'https://example.com/proof.pdf',
+          expected_monthly_volume: 'under_1k',
+        }),
       );
       expect(mockPrisma.blindPayReceiver.update).toHaveBeenCalledWith({
         where: { id: 'loc_1' },

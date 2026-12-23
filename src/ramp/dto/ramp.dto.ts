@@ -1,8 +1,19 @@
+import {
+  NATIONALITIES,
+  SOURCE_OF_FUNDS_TYPES,
+  SOURCE_OF_WEALTH_TYPES,
+  ANNUAL_REVENUE_BANDS,
+  ACCOUNT_PURPOSES,
+  MONTHLY_VOLUME_BANDS,
+  PROOF_OF_ADDRESS_TYPES,
+} from '../../blindpay/dto/kyc-profile';
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsEmail,
   IsEnum,
   IsInt,
+  IsIn,
+  MaxLength,
   IsISO8601,
   IsObject,
   IsOptional,
@@ -77,6 +88,65 @@ export class CreateReceiverDto {
   @IsOptional()
   @IsEnum(['light', 'standard', 'enhanced'])
   kycType?: 'light' | 'standard' | 'enhanced';
+
+  // Individual onboarding profile (BlindPay 18 Dec 2026).
+  @ApiProperty({ required: false, enum: NATIONALITIES })
+  @IsOptional()
+  @IsIn(NATIONALITIES)
+  nationality?: (typeof NATIONALITIES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  idDocNumber?: string;
+
+  @ApiProperty({ required: false, enum: SOURCE_OF_FUNDS_TYPES })
+  @IsOptional()
+  @IsIn(SOURCE_OF_FUNDS_TYPES)
+  sourceOfFundsDocType?: (typeof SOURCE_OF_FUNDS_TYPES)[number];
+
+  @ApiProperty({ required: false, enum: SOURCE_OF_WEALTH_TYPES })
+  @IsOptional()
+  @IsIn(SOURCE_OF_WEALTH_TYPES)
+  sourceOfWealth?: (typeof SOURCE_OF_WEALTH_TYPES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  occupation?: string;
+
+  @ApiProperty({ required: false, enum: ANNUAL_REVENUE_BANDS })
+  @IsOptional()
+  @IsIn(ANNUAL_REVENUE_BANDS)
+  estimatedAnnualRevenue?: (typeof ANNUAL_REVENUE_BANDS)[number];
+
+  @ApiProperty({ required: false, enum: ACCOUNT_PURPOSES })
+  @IsOptional()
+  @IsIn(ACCOUNT_PURPOSES)
+  accountPurpose?: (typeof ACCOUNT_PURPOSES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  accountPurposeOther?: string;
+
+  @ApiProperty({ required: false, enum: MONTHLY_VOLUME_BANDS })
+  @IsOptional()
+  @IsIn(MONTHLY_VOLUME_BANDS)
+  expectedMonthlyVolume?: (typeof MONTHLY_VOLUME_BANDS)[number];
+
+  @ApiProperty({ required: false, enum: PROOF_OF_ADDRESS_TYPES })
+  @IsOptional()
+  @IsIn(PROOF_OF_ADDRESS_TYPES)
+  proofOfAddressDocType?: (typeof PROOF_OF_ADDRESS_TYPES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsUrl({ protocols: ['https'], require_protocol: true })
+  proofOfAddressDocFile?: string;
 
   // ─── Standard KYC fields (required when kycType = 'standard') ───────────
 
