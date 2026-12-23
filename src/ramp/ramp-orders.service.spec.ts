@@ -1,3 +1,4 @@
+import * as walletCompliance from '../blindpay/wallet-compliance';
 import {
   BadRequestException,
   ConflictException,
@@ -169,9 +170,13 @@ function createHarness() {
     submitOfframp: jest.fn(),
     refreshOfframpDelegation: jest.fn(),
   };
-  const blindpay = { getReceiver: jest.fn() };
+  const blindpay = {
+    getReceiver: jest.fn(),
+    assertWalletDeclaration: jest.fn(),
+  };
   const provider = {
     id: 'blindpay',
+    network: 'stellar_testnet',
     quoteDeposit: jest.fn().mockResolvedValue(PROVIDER_QUOTE),
     createDeposit: jest.fn(),
     quoteWithdrawal: jest.fn(),
@@ -254,6 +259,12 @@ async function bodyOf(promise: Promise<unknown>) {
 }
 
 describe('RampOrdersService', () => {
+  beforeEach(() =>
+    jest
+      .spyOn(walletCompliance, 'requiresWalletDeclaration')
+      .mockReturnValue(false),
+  );
+  afterEach(() => jest.restoreAllMocks());
   it.each([
     ['200', 20000],
     ['200.5', 20050],
@@ -261,6 +272,55 @@ describe('RampOrdersService', () => {
     ['0.99', 99],
   ])('toMinor %s → %s', (value, minor) => {
     expect(toMinor(value)).toBe(minor);
+  });
+
+  describe('Pix declarations after cutoff', () => {
+    it('rejects deposit quote before calling provider', async () => {
+      jest
+        .mocked(walletCompliance.requiresWalletDeclaration)
+        .mockReturnValue(true);
+      const { service, prisma, provider, blindpay } = createHarness();
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('BR'));
+      blindpay.assertWalletDeclaration.mockRejectedValueOnce(
+        walletCompliance.declarationRequired(),
+      );
+      const { status, body } = await bodyOf(
+        service.quoteDeposit('u1', { country: 'BR', amount: '200' }),
+      );
+      expect(status).toBe(409);
+      expect(body.code).toBe('BLINDPAY_WALLET_DECLARATION_REQUIRED');
+      expect(provider.quoteDeposit).not.toHaveBeenCalled();
+    });
+    it('rejects an existing withdrawal quote before provider preparation', async () => {
+      jest
+        .mocked(walletCompliance.requiresWalletDeclaration)
+        .mockReturnValue(true);
+      const { service, prisma, provider, blindpay } = createHarness();
+      prisma.rampQuote.findFirst.mockResolvedValue(
+        storedQuote({
+          country: 'BR',
+          fiatCurrency: 'BRL',
+          direction: RampDirection.WITHDRAW,
+          bankAccountId: 'ba1',
+          blockchainWalletId: null,
+        }),
+      );
+      prisma.blindPayReceiver.findUnique.mockResolvedValue(receiver('BR'));
+      prisma.blindPayBankAccount.findFirst.mockResolvedValue({
+        id: 'ba1',
+        type: 'pix',
+        blindpayBankAccountId: 'bp_ba1',
+      });
+      blindpay.assertWalletDeclaration.mockRejectedValueOnce(
+        walletCompliance.declarationRequired(),
+      );
+      const { status, body } = await bodyOf(
+        service.createWithdrawal('u1', 'rq_1'),
+      );
+      expect(status).toBe(409);
+      expect(body.code).toBe('BLINDPAY_WALLET_DECLARATION_REQUIRED');
+      expect(provider.prepareWithdrawal).not.toHaveBeenCalled();
+    });
   });
 
   describe('cotação de depósito', () => {

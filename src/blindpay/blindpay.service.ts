@@ -4,6 +4,11 @@ import axios, { AxiosInstance } from 'axios';
 import FormData from 'form-data';
 import { mapBlindPayError } from './blindpay.errors';
 import {
+  completeWalletDeclaration,
+  declarationRequired,
+  matchingRemoteWallet,
+} from './wallet-compliance';
+import {
   BlindPayAnalyzeResult,
   BlindPayAnalyzeType,
   BlindPayBankAccount,
@@ -24,20 +29,8 @@ import {
   CreatePayoutStellarParams,
   CreateReceiverParams,
   StellarDelegationResult,
+  WalletDeclaration,
 } from './dto/blindpay.dto';
-
-/**
- * Toda wallet que registramos na BlindPay é a embedded wallet Stellar do próprio
- * usuário, provisionada pela Privy: quem detém as key shares é ele, e o backend
- * só guarda a chave da treasury — nunca a do usuário. Por isso devolvemos XDR
- * para o client assinar em vez de assinar aqui. Logo, auto-custódia.
- *
- * Essa declaração é imutável na BlindPay (um segundo PATCH devolve 409
- * `self_custody_already_set`), então não é um default a mudar sem compliance:
- * ela faz a BlindPay reportar ao BCB transferências a partir de US$ 10.000
- * de/para essas wallets (Resolução 588).
- */
-const SELF_CUSTODY_DEFAULT = true;
 
 /** Itens por página nas listagens (a BlindPay aceita 10, 50, 100, 200...). */
 const LIST_LIMIT = 100;
@@ -387,7 +380,20 @@ export class BlindPayService implements OnModuleInit {
         name: params.name,
         network: params.network,
         is_account_abstraction: isStellar ? true : false,
-        is_self_custody: params.is_self_custody ?? SELF_CUSTODY_DEFAULT,
+        // Do not declare custody merely because an older app omitted these fields.
+        ...(params.is_self_custody !== undefined && {
+          is_self_custody: params.is_self_custody,
+        }),
+        ...(params.owner_type && { owner_type: params.owner_type }),
+        ...(params.payin_purpose && { payin_purpose: params.payin_purpose }),
+        ...(params.payout_purpose && { payout_purpose: params.payout_purpose }),
+        ...(params.psav && { psav: params.psav }),
+        ...(params.exchange_name && { exchange_name: params.exchange_name }),
+        ...(params.country && { country: params.country }),
+        ...(params.holder_type && { holder_type: params.holder_type }),
+        ...(params.holder_relationship && {
+          holder_relationship: params.holder_relationship,
+        }),
       };
       if (params.address) body.address = params.address;
 
@@ -398,6 +404,52 @@ export class BlindPayService implements OnModuleInit {
       return data;
     } catch (err) {
       mapBlindPayError(err);
+    }
+  }
+
+  async updateBlockchainWalletDeclaration(
+    customerId: string,
+    walletId: string,
+    declaration: WalletDeclaration,
+  ): Promise<BlindPayBlockchainWallet> {
+    try {
+      const { data } = await this.http.patch<BlindPayBlockchainWallet>(
+        `/instances/${this.instanceId}/customers/${customerId}/blockchain-wallets/${walletId}`,
+        declaration,
+      );
+      return data;
+    } catch (err) {
+      mapBlindPayError(err);
+    }
+  }
+
+  async findExternalWallet(
+    customerId: string,
+    address: string,
+    network: string,
+    walletId?: string,
+  ) {
+    return matchingRemoteWallet(
+      await this.listBlockchainWallets(customerId),
+      customerId,
+      address,
+      network,
+      walletId,
+    );
+  }
+
+  async assertWalletDeclaration(
+    customerId: string,
+    address: string,
+    network: string,
+    walletId?: string,
+  ): Promise<void> {
+    if (
+      !completeWalletDeclaration(
+        await this.findExternalWallet(customerId, address, network, walletId),
+      )
+    ) {
+      throw declarationRequired();
     }
   }
 

@@ -1,3 +1,12 @@
+import {
+  NATIONALITIES,
+  SOURCE_OF_WEALTH_TYPES,
+  ANNUAL_REVENUE_BANDS,
+  ACCOUNT_PURPOSES,
+  MONTHLY_VOLUME_BANDS,
+  WALLET_PURPOSES,
+  type WalletPurpose,
+} from '../../blindpay/dto/compliance';
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -14,6 +23,7 @@ import {
   Length,
   Matches,
   Min,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { RAMP_COUNTRIES } from '../ramp-rails';
@@ -117,6 +127,51 @@ export class CreateReceiverDto {
   @IsEnum(['light', 'standard', 'enhanced'])
   kycType?: 'light' | 'standard' | 'enhanced';
 
+  // Individual onboarding profile (BlindPay 18 Dec 2026).
+  @ApiProperty({ required: false, enum: NATIONALITIES })
+  @IsOptional()
+  @Transform(toCountryCode)
+  @IsIn(NATIONALITIES)
+  nationality?: (typeof NATIONALITIES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  idDocNumber?: string;
+
+  @ApiProperty({ required: false, enum: SOURCE_OF_WEALTH_TYPES })
+  @IsOptional()
+  @IsIn(SOURCE_OF_WEALTH_TYPES)
+  sourceOfWealth?: (typeof SOURCE_OF_WEALTH_TYPES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  occupation?: string;
+
+  @ApiProperty({ required: false, enum: ANNUAL_REVENUE_BANDS })
+  @IsOptional()
+  @IsIn(ANNUAL_REVENUE_BANDS)
+  estimatedAnnualRevenue?: (typeof ANNUAL_REVENUE_BANDS)[number];
+
+  @ApiProperty({ required: false, enum: ACCOUNT_PURPOSES })
+  @IsOptional()
+  @IsIn(ACCOUNT_PURPOSES)
+  accountPurpose?: (typeof ACCOUNT_PURPOSES)[number];
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  accountPurposeOther?: string;
+
+  @ApiProperty({ required: false, enum: MONTHLY_VOLUME_BANDS })
+  @IsOptional()
+  @IsIn(MONTHLY_VOLUME_BANDS)
+  expectedMonthlyVolume?: (typeof MONTHLY_VOLUME_BANDS)[number];
+
   // ─── Standard KYC fields (required when kycType = 'standard') ───────────
 
   @ApiProperty({ required: false })
@@ -196,7 +251,7 @@ export class CreateReceiverDto {
   @IsString()
   tosId?: string;
 
-  // ─── Enhanced KYC (obrigatório em CO para pessoa física) ─────────────────
+  // ─── Enhanced KYC (CO) and Brazil nationality compliance ─────────────────
   // Enums conforme o SDK oficial da BlindPay (a doc pública não os lista).
 
   @ApiProperty({
@@ -467,6 +522,22 @@ export class CreateBlockchainWalletDto {
   @ApiProperty({ description: 'Stellar public address', example: 'GB...' })
   @IsString()
   stellarAddress: string;
+
+  // Only explicitly confirmed own embedded wallet declarations from the app.
+  @ApiProperty({ required: false, enum: ['self_custody'] })
+  @IsOptional()
+  @IsIn(['self_custody'])
+  ownerType?: 'self_custody';
+
+  @ApiProperty({ required: false, enum: WALLET_PURPOSES })
+  @IsOptional()
+  @IsIn(WALLET_PURPOSES)
+  payinPurpose?: WalletPurpose;
+
+  @ApiProperty({ required: false, enum: WALLET_PURPOSES })
+  @IsOptional()
+  @IsIn(WALLET_PURPOSES)
+  payoutPurpose?: WalletPurpose;
 
   /** Display name for this wallet */
   @ApiProperty({ description: 'Friendly name for the wallet', required: false })

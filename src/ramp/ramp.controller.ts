@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  ForbiddenException,
   Headers,
   HttpCode,
   HttpStatus,
@@ -336,8 +337,50 @@ export class RampController {
     @Body() dto: CreateBlockchainWalletDto,
     @CurrentUser() user: { id: string },
   ) {
-    const userId = await this.assertOwner(user.id, dto.userId);
+    const userId = await this.assertWalletOwner(
+      user.id,
+      dto.stellarAddress,
+      dto.userId,
+    );
     return this.rampService.createBlockchainWallet({ ...dto, userId });
+  }
+
+  @Get('ramp/receiver/wallet-compliance')
+  @ApiOperation({ summary: 'Get the current Pix wallet declaration' })
+  async getWalletCompliance(
+    @Query('country') country: string,
+    @Query('stellarAddress') stellarAddress: string,
+    @Query('userId') claimedUserId: string | undefined,
+    @CurrentUser() user: { id: string },
+  ) {
+    const userId = await this.assertWalletOwner(
+      user.id,
+      stellarAddress,
+      claimedUserId,
+    );
+    return this.rampService.getWalletCompliance(
+      userId,
+      country,
+      stellarAddress,
+    );
+  }
+
+  private async assertWalletOwner(
+    privyId: string,
+    address: string,
+    claimedUserId?: string | null,
+  ): Promise<string> {
+    const addresses =
+      await this.privyAuthService.getStellarWalletAddresses(privyId);
+    const userId = await this.accountOwner.assertOwnership(
+      addresses,
+      claimedUserId,
+    );
+    if (!addresses.includes(address))
+      throw new ForbiddenException(
+        'Wallet does not belong to authenticated user',
+      );
+    return userId;
   }
 
   // ─── On-ramp ────────────────────────────────────────────────────────────────

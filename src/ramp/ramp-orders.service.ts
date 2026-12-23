@@ -1,4 +1,8 @@
 import {
+  requiresWalletDeclaration,
+  declarationRequired,
+} from '../blindpay/wallet-compliance';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -194,6 +198,14 @@ export class RampOrdersService {
       provider.id,
     );
     const wallet = this.latestWallet(receiver);
+    if (provider.id === 'blindpay' && requiresWalletDeclaration(rail.country)) {
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        wallet.address,
+        this.blindpayProvider.network,
+        wallet.blindpayWalletId,
+      );
+    }
     const amount = this.depositAmount(rail, dto);
     const payerRules = await this.payerRules(rail, receiver, userId, dto);
     const etherfuse = await this.readyEtherfuse(provider, userId);
@@ -260,6 +272,16 @@ export class RampOrdersService {
       });
     }
 
+    if (provider.id === 'blindpay' && requiresWalletDeclaration(rail.country)) {
+      const wallet = receiver.blockchainWallets.find((w) => w.id === walletId);
+      if (!wallet) throw declarationRequired();
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        wallet.address,
+        this.blindpayProvider.network,
+        wallet.blindpayWalletId,
+      );
+    }
     const etherfuse = await this.readyEtherfuse(provider, userId);
     if (etherfuse) {
       await this.assertReceivesUsdc(userId, etherfuse.walletAddress);
@@ -462,6 +484,15 @@ export class RampOrdersService {
     const senderAddress =
       etherfuse?.walletAddress ?? this.latestWallet(receiver).address;
 
+    if (provider.id === 'blindpay' && requiresWalletDeclaration(rail.country)) {
+      const wallet = this.latestWallet(receiver);
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        senderAddress,
+        this.blindpayProvider.network,
+        wallet.blindpayWalletId,
+      );
+    }
     const signing = await this.call(provider, () =>
       provider.prepareWithdrawal({
         quoteRef: quote.providerQuoteId,

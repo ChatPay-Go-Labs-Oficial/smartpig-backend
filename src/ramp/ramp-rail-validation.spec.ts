@@ -179,6 +179,8 @@ describe('ramp-rail-validation', () => {
       const params = buildReceiverParams(
         {
           email: 'a@b.co',
+          nationality: 'CO',
+          idDocNumber: 'ID-EXAMPLE',
           firstName: 'Andrés',
           idDocCountry: ' co ',
           idDocType: 'PASSPORT',

@@ -1,3 +1,4 @@
+import * as walletCompliance from '../blindpay/wallet-compliance';
 import { Test, TestingModule } from '@nestjs/testing';
 import { RampService } from './ramp.service';
 import { BlindPayService } from '../blindpay/blindpay.service';
@@ -31,6 +32,9 @@ const mockBlindPayService = {
   createReceiver: jest.fn(),
   createBankAccount: jest.fn(),
   createBlockchainWallet: jest.fn(),
+  findExternalWallet: jest.fn(),
+  updateBlockchainWalletDeclaration: jest.fn(),
+  assertWalletDeclaration: jest.fn(),
   createAssetTrustline: jest.fn(),
   mintUsdbStellar: jest.fn(),
   createPayinQuote: jest.fn(),
@@ -108,11 +112,27 @@ const mockStellarService = {
   getUsdcIssuer: jest.fn().mockReturnValue('GUSDCISSUER'),
 };
 
+const NEW_PROFILE = {
+  nationality: 'BR' as const,
+  idDocNumber: 'BR-TEST-DOC',
+  sourceOfFundsDocType: 'salary' as const,
+  sourceOfWealth: 'salary_or_wages' as const,
+  occupation: 'Employee',
+  estimatedAnnualRevenue: '0_99999' as const,
+  accountPurpose: 'investment_purposes' as const,
+  expectedMonthlyVolume: 'under_1k' as const,
+  proofOfAddressDocType: 'UTILITY_BILL' as const,
+  proofOfAddressDocFile: 'https://files.example.com/proof.pdf',
+};
+
 describe('RampService', () => {
   let service: RampService;
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    jest
+      .spyOn(walletCompliance, 'requiresWalletDeclaration')
+      .mockReturnValue(false);
     // Sem país, a busca do cadastro olha os países da conta.
     mockPrisma.blindPayReceiver.findMany.mockResolvedValue([]);
 
@@ -133,13 +153,19 @@ describe('RampService', () => {
     service = module.get<RampService>(RampService);
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
   // ─── Receiver ────────────────────────────────────────────────────────────────
 
   describe('createReceiver', () => {
     it('throws if receiver already exists', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({ id: 'r1' });
       await expect(
-        service.createReceiver({ userId: 'u1', email: 'alice@example.com' }),
+        service.createReceiver({
+          ...NEW_PROFILE,
+          userId: 'u1',
+          email: 'alice@example.com',
+        }),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -148,6 +174,7 @@ describe('RampService', () => {
 
       await expect(
         service.createReceiver({
+          ...NEW_PROFILE,
           userId: 'u1',
           email: 'alice@example.com',
           country: 'MX',
@@ -155,6 +182,22 @@ describe('RampService', () => {
       ).rejects.toThrow('User already has a BlindPay receiver in this country');
       expect(mockPrisma.blindPayReceiver.findUnique).toHaveBeenCalledWith({
         where: { userId_country: { userId: 'u1', country: 'MX' } },
+      });
+      expect(mockBlindPayService.createReceiver).not.toHaveBeenCalled();
+    });
+
+    it('rejects missing real identity before creating provider record', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
+      await expect(
+        service.createReceiver({ userId: 'u1', email: 'a@example.com' }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'BLINDPAY_KYC_PROFILE_REQUIRED',
+          fields: {
+            nationality: expect.any(String),
+            idDocNumber: expect.any(String),
+          },
+        },
       });
       expect(mockBlindPayService.createReceiver).not.toHaveBeenCalled();
     });
@@ -170,6 +213,7 @@ describe('RampService', () => {
       mockPrisma.user.findFirst.mockResolvedValue(null);
 
       const result = await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'alice@example.com',
         firstName: 'Alice',
@@ -196,6 +240,7 @@ describe('RampService', () => {
       mockPrisma.user.findFirst.mockResolvedValue(null);
 
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'alice@example.com',
         firstName: 'Alice',
@@ -221,6 +266,7 @@ describe('RampService', () => {
       });
 
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'alice@example.com',
         firstName: 'Alice',
@@ -241,6 +287,7 @@ describe('RampService', () => {
       mockPrisma.user.findFirst.mockResolvedValue({ id: 'u2' });
 
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'alice@example.com',
         firstName: 'Alice',
@@ -259,7 +306,11 @@ describe('RampService', () => {
       mockPrisma.user.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.createReceiver({ userId: 'u1', email: 'alice@example.com' }),
+        service.createReceiver({
+          ...NEW_PROFILE,
+          userId: 'u1',
+          email: 'alice@example.com',
+        }),
       ).rejects.toThrow(NotFoundException);
       expect(mockPrisma.blindPayReceiver.create).not.toHaveBeenCalled();
     });
@@ -313,7 +364,11 @@ describe('RampService', () => {
       expect(
         mockPrisma.blindPayBlockchainWallet.findFirst,
       ).toHaveBeenCalledWith({
-        where: { receiverId: 'r1', address: 'GABC' },
+        where: {
+          receiverId: 'r1',
+          address: 'GABC',
+          network: 'stellar_testnet',
+        },
       });
 
       // Com a autorização já na rede, nada a assinar.
@@ -330,6 +385,193 @@ describe('RampService', () => {
       expect(present).toMatchObject({ id: 'w1', trustlineXdr: null });
       expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
       expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Pix wallet declaration', () => {
+    const request = {
+      userId: 'u1',
+      country: 'BR' as const,
+      stellarAddress: 'GABC',
+      ownerType: 'self_custody' as const,
+      payinPurpose: 'transfer_between_own_accounts' as const,
+      payoutPurpose: 'investment_in_virtual_assets' as const,
+    };
+    const wallet = {
+      id: 'bp_w1',
+      address: 'GABC',
+      network: 'stellar_testnet',
+      owner_type: 'self_custody',
+      payin_purpose: request.payinPurpose,
+      payout_purpose: request.payoutPurpose,
+    };
+    beforeEach(() => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue({
+        id: 'r1',
+        country: 'BR',
+        blindpayReceiverId: 'bp_r1',
+      });
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValue({
+        id: 'w1',
+        blindpayWalletId: 'bp_w1',
+        address: 'GABC',
+      });
+      mockStellarService.hasTrustlineToCode.mockResolvedValue(true);
+    });
+    it('checks the provider record and repairs an incomplete wallet without duplicate registration', async () => {
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        payin_purpose: null,
+      });
+      mockBlindPayService.updateBlockchainWalletDeclaration.mockResolvedValueOnce(
+        wallet,
+      );
+      await service.createBlockchainWallet(request);
+      expect(
+        mockBlindPayService.updateBlockchainWalletDeclaration,
+      ).toHaveBeenCalledWith('bp_r1', 'bp_w1', {
+        owner_type: request.ownerType,
+        payin_purpose: request.payinPurpose,
+        payout_purpose: request.payoutPurpose,
+      });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
+    });
+    it('rejects an update response with a mismatched parent even under a customer-scoped URL', async () => {
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        payin_purpose: null,
+      });
+      mockBlindPayService.updateBlockchainWalletDeclaration.mockResolvedValueOnce(
+        {
+          ...wallet,
+          customer_id: 'bp_r1',
+          receiver_id: 'other',
+        },
+      );
+      await expect(
+        service.createBlockchainWallet(request),
+      ).rejects.toMatchObject({
+        response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+      });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
+    });
+    it('accepts a newly created wallet without a parent FK in the provider response', async () => {
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce(null);
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce(undefined);
+      mockBlindPayService.createBlockchainWallet.mockResolvedValueOnce(wallet);
+      mockPrisma.blindPayBlockchainWallet.create.mockResolvedValueOnce({
+        id: 'w1',
+      });
+      mockBlindPayService.createAssetTrustline.mockResolvedValueOnce(null);
+      await expect(
+        service.createBlockchainWallet(request),
+      ).resolves.toMatchObject({ id: 'w1' });
+      expect(mockPrisma.blindPayBlockchainWallet.create).toHaveBeenCalledWith({
+        data: {
+          receiverId: 'r1',
+          blindpayWalletId: 'bp_w1',
+          network: 'stellar_testnet',
+          address: 'GABC',
+        },
+      });
+    });
+    it('repairs and recovers a provider wallet without a local row or parent FK', async () => {
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce(null);
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        payout_purpose: null,
+      });
+      mockBlindPayService.updateBlockchainWalletDeclaration.mockResolvedValueOnce(
+        wallet,
+      );
+      mockPrisma.blindPayBlockchainWallet.create.mockResolvedValueOnce({
+        id: 'w1',
+      });
+      mockBlindPayService.createAssetTrustline.mockResolvedValueOnce(null);
+      await expect(
+        service.createBlockchainWallet(request),
+      ).resolves.toMatchObject({ id: 'w1' });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ blindpayWalletId: 'bp_w1' }),
+      });
+    });
+    it('preserves complete declarations from dashboard, even if different from the request', async () => {
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        owner_type: 'international_exchange',
+        country: 'US',
+        exchange_name: 'Example',
+      });
+      await service.createBlockchainWallet(request);
+      expect(
+        mockBlindPayService.updateBlockchainWalletDeclaration,
+      ).not.toHaveBeenCalled();
+    });
+    it('does not infer legacy purposes from the is_self_custody flag', async () => {
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        owner_type: null,
+        payin_purpose: null,
+        payout_purpose: null,
+        is_self_custody: true,
+      });
+      await expect(
+        service.getWalletCompliance('u1', 'BR', 'GABC'),
+      ).resolves.toMatchObject({ registered: true, complete: false });
+    });
+    it('blocks an old signed quote after cutoff before fee bump or payout', async () => {
+      jest
+        .mocked(walletCompliance.requiresWalletDeclaration)
+        .mockReturnValue(true);
+      mockPrisma.offrampTransaction.findFirst.mockResolvedValue({
+        id: 'of1',
+        userId: 'u1',
+        receiverId: 'r1',
+        status: RampStatus.DELEGATION_NEEDED,
+        blindpayQuoteId: 'qu_1',
+        senderWalletAddress: 'GABC',
+        unsignedDelegationXdr: 'unsigned',
+        fiatCurrency: 'BRL',
+        signedDelegationHash: null,
+      });
+      mockBlindPayService.assertWalletDeclaration.mockRejectedValueOnce(
+        walletCompliance.declarationRequired(),
+      );
+      await expect(
+        service.submitOfframp('of1', 'u1', {
+          userId: 'u1',
+          signedDelegationHash: 'signed',
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+      });
+      expect(
+        mockStellarService.buildSponsoredFeeBumpXdr,
+      ).not.toHaveBeenCalled();
+      expect(mockBlindPayService.createPayoutStellar).not.toHaveBeenCalled();
+      expect(mockPrisma.offrampTransaction.updateMany).not.toHaveBeenCalled();
+    });
+    it('blocks a legacy Pix deposit before provider creation', async () => {
+      jest
+        .mocked(walletCompliance.requiresWalletDeclaration)
+        .mockReturnValue(true);
+      mockBlindPayService.assertWalletDeclaration.mockRejectedValueOnce(
+        walletCompliance.declarationRequired(),
+      );
+      await expect(
+        service.createOnramp({
+          userId: 'u1',
+          blockchainWalletId: 'w1',
+          amountBrl: 1000,
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+      });
+      expect(mockBlindPayService.createPayinQuote).not.toHaveBeenCalled();
+      expect(mockBlindPayService.createPayinStellar).not.toHaveBeenCalled();
     });
   });
 
@@ -1515,7 +1757,11 @@ describe('RampService', () => {
     });
 
     it('persiste BR quando o app não manda country', async () => {
-      await service.createReceiver({ userId: 'u1', email: 'a@example.com' });
+      await service.createReceiver({
+        ...NEW_PROFILE,
+        userId: 'u1',
+        email: 'a@example.com',
+      });
       expect(mockPrisma.blindPayReceiver.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ country: 'BR' }),
       });
@@ -1523,6 +1769,7 @@ describe('RampService', () => {
 
     it("converte 'light' em 'standard'", async () => {
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'a@example.com',
         kycType: 'light',
@@ -1536,6 +1783,7 @@ describe('RampService', () => {
       'cria receiver %s com KYC standard',
       async (country) => {
         await service.createReceiver({
+          ...NEW_PROFILE,
           userId: 'u1',
           email: 'a@example.com',
           country,
@@ -1551,6 +1799,7 @@ describe('RampService', () => {
 
     it('CO pessoa física vai como enhanced, com os campos enhanced', async () => {
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'a@example.com',
         country: 'CO',
@@ -1579,6 +1828,7 @@ describe('RampService', () => {
     ])('%#: recusa antes de chamar a BlindPay (%s)', async (extra, code) => {
       await expect(
         service.createReceiver({
+          ...NEW_PROFILE,
           userId: 'u1',
           email: 'a@example.com',
           ...extra,
@@ -2199,6 +2449,7 @@ describe('RampService', () => {
       });
 
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'alice@example.com',
         firstName: 'Alice',
@@ -2227,7 +2478,17 @@ describe('RampService', () => {
         id_doc_front_file: undefined,
         id_doc_back_file: undefined,
         tos_id: 'to_1',
-        source_of_funds_doc_type: undefined,
+        nationality: 'BR',
+        id_doc_number: 'BR-TEST-DOC',
+        source_of_wealth: 'salary_or_wages',
+        occupation: 'Employee',
+        estimated_annual_revenue: '0_99999',
+        account_purpose: 'investment_purposes',
+        account_purpose_other: undefined,
+        expected_monthly_volume: 'under_1k',
+        proof_of_address_doc_type: 'UTILITY_BILL',
+        proof_of_address_doc_file: 'https://files.example.com/proof.pdf',
+        source_of_funds_doc_type: 'salary',
         source_of_funds_doc_file: undefined,
         purpose_of_transactions: undefined,
         purpose_of_transactions_explanation: undefined,
@@ -2296,6 +2557,7 @@ describe('RampService', () => {
     it('BR com kycType enhanced sem os campos → KYC_ENHANCED_FIELDS_REQUIRED', async () => {
       await expect(
         service.createReceiver({
+          ...NEW_PROFILE,
           userId: 'u1',
           email: 'a@example.com',
           kycType: 'enhanced',
@@ -2308,6 +2570,7 @@ describe('RampService', () => {
 
     it('CO pessoa jurídica sem kycType não é forçada a enhanced', async () => {
       await service.createReceiver({
+        ...NEW_PROFILE,
         userId: 'u1',
         email: 'a@example.com',
         country: 'CO',

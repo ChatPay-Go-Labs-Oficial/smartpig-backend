@@ -101,13 +101,7 @@ describe('BlindPayService.deleteCustomer', () => {
 });
 
 describe('BlindPayService.createBlockchainWallet', () => {
-  /**
-   * Desde 10/10/2026 a BlindPay rejeita o registro de wallet de customer
-   * brasileiro sem `is_self_custody` (400 `WALLETS_SELF_CUSTODY_REQUIRED`).
-   * Quem registramos é sempre a embedded wallet do próprio usuário, então o
-   * default precisa sair no corpo mesmo quando o caller não diz nada.
-   */
-  it('declares self-custody by default, which BR customers require', async () => {
+  it('does not silently declare self-custody when the caller sends no answers', async () => {
     const { service, http } = createService();
     http.post = jest.fn().mockResolvedValue({ data: { id: 'bw_1' } });
 
@@ -123,7 +117,6 @@ describe('BlindPayService.createBlockchainWallet', () => {
         name: 'Stellar wallet for Maria',
         network: 'stellar_testnet',
         is_account_abstraction: true,
-        is_self_custody: true,
         address: 'GABC',
       },
     );
@@ -144,6 +137,65 @@ describe('BlindPayService.createBlockchainWallet', () => {
       expect.any(String),
       expect.objectContaining({ is_self_custody: false }),
     );
+  });
+});
+
+describe('BlindPayService.assertWalletDeclaration', () => {
+  const wallet = {
+    id: 'bw_1',
+    name: 'Stellar wallet',
+    network: 'stellar_testnet',
+    address: 'GABC',
+    is_account_abstraction: true,
+    is_self_custody: true,
+    owner_type: 'self_custody',
+    payin_purpose: 'transfer_between_own_accounts',
+    payout_purpose: 'investment_in_virtual_assets',
+  };
+  it('accepts the documented response from the exact customer URL with or without a known wallet ID', async () => {
+    const { service, http } = createService();
+    http.get = jest.fn().mockResolvedValue({ data: [wallet] });
+    // Payin uses its persisted provider wallet ID; payout uses its sender address.
+    await expect(
+      service.assertWalletDeclaration(
+        RECEIVER,
+        'GABC',
+        'stellar_testnet',
+        'bw_1',
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.assertWalletDeclaration(RECEIVER, 'GABC', 'stellar_testnet'),
+    ).resolves.toBeUndefined();
+    expect(http.get).toHaveBeenCalledTimes(2);
+    expect(http.get).toHaveBeenCalledWith(
+      `/instances/${INSTANCE}/customers/${RECEIVER}/blockchain-wallets`,
+    );
+  });
+  it.each([
+    { customer_id: 'different-customer' },
+    { receiver_id: 'different-customer' },
+    { customer_id: RECEIVER, receiver_id: 'different-customer' },
+    { address: 'GOTHER' },
+    { network: 'stellar' },
+    { id: 'bw_other' },
+    { payin_purpose: null },
+    { payout_purpose: null },
+  ])('rejects unsafe customer-scoped response %j', async (changes) => {
+    const { service, http } = createService();
+    http.get = jest
+      .fn()
+      .mockResolvedValue({ data: [{ ...wallet, ...changes }] });
+    await expect(
+      service.assertWalletDeclaration(
+        RECEIVER,
+        'GABC',
+        'stellar_testnet',
+        'bw_1',
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+    });
   });
 });
 

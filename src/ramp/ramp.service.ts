@@ -1,4 +1,12 @@
 import {
+  explicitOwnDeclaration,
+  walletComplianceView,
+  completeWalletDeclaration,
+  matchingRemoteWallet,
+  declarationRequired,
+  requiresWalletDeclaration,
+} from '../blindpay/wallet-compliance';
+import {
   BadRequestException,
   Injectable,
   Logger,
@@ -263,6 +271,37 @@ export class RampService {
 
   // ─── Blockchain Wallets ────────────────────────────────────────────────────
 
+  async getWalletCompliance(
+    userId: string,
+    country: string,
+    stellarAddress: string,
+  ) {
+    if (country !== 'BR')
+      throw new BadRequestException(
+        'Wallet compliance is available for country BR',
+      );
+    const receiver = await this.prisma.blindPayReceiver.findUnique({
+      where: await receiverWhere(this.prisma, userId, country),
+    });
+    if (!receiver) return walletComplianceView();
+    const local = await this.prisma.blindPayBlockchainWallet.findFirst({
+      where: {
+        receiverId: receiver.id,
+        address: stellarAddress,
+        network: this.provider.network,
+      },
+    });
+    if (!local) return walletComplianceView();
+    return walletComplianceView(
+      await this.blindpay.findExternalWallet(
+        receiver.blindpayReceiverId,
+        stellarAddress,
+        this.provider.network,
+        local.blindpayWalletId,
+      ),
+    );
+  }
+
   async createBlockchainWallet(dto: CreateBlockchainWalletDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: await receiverWhere(this.prisma, dto.userId, dto.country),
@@ -270,28 +309,114 @@ export class RampService {
     if (!receiver)
       throw new NotFoundException('Receiver not found — create it first');
 
+    const declaration = explicitOwnDeclaration(dto);
+    if (declaration && receiver.country !== 'BR')
+      throw new BadRequestException(
+        'Use country BR for Pix wallet declarations',
+      );
+
     // A mesma carteira de novo: o app pede quando não tem a autorização do
     // dólar guardada (outro aparelho, app reinstalado, resposta perdida). Volta
     // a já registrada, sem outra na BlindPay, com a autorização só se ela
     // faltar na rede.
     const existing = await this.prisma.blindPayBlockchainWallet.findFirst({
-      where: { receiverId: receiver.id, address: dto.stellarAddress },
+      where: {
+        receiverId: receiver.id,
+        address: dto.stellarAddress,
+        network: this.provider.network,
+      },
     });
     if (existing) {
+      if (declaration) {
+        const remote = await this.blindpay.findExternalWallet(
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+          existing.blindpayWalletId,
+        );
+        if (!remote) throw declarationRequired();
+        // Preserve complete declarations, including declarations made in the dashboard.
+        if (!completeWalletDeclaration(remote)) {
+          if (remote.owner_type && remote.owner_type !== 'self_custody')
+            throw declarationRequired();
+          const updated = await this.blindpay.updateBlockchainWalletDeclaration(
+            receiver.blindpayReceiverId,
+            remote.id,
+            declaration,
+          );
+          if (
+            !completeWalletDeclaration(updated) ||
+            !matchingRemoteWallet(
+              [updated],
+              receiver.blindpayReceiverId,
+              dto.stellarAddress,
+              this.provider.network,
+              existing.blindpayWalletId,
+            )
+          )
+            throw declarationRequired();
+        }
+      }
       const trustlineXdr = await this.provider.trustlineXdrIfMissing(
         dto.stellarAddress,
       );
       return { ...existing, trustlineXdr };
     }
 
-    const bpWallet = await this.blindpay.createBlockchainWallet(
-      receiver.blindpayReceiverId,
-      {
+    // Recover a provider wallet if the previous create succeeded without a local record.
+    const remoteWallet = declaration
+      ? await this.blindpay.findExternalWallet(
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+        )
+      : undefined;
+    if (
+      declaration &&
+      remoteWallet &&
+      !completeWalletDeclaration(remoteWallet)
+    ) {
+      if (remoteWallet.owner_type && remoteWallet.owner_type !== 'self_custody')
+        throw declarationRequired();
+      const updated = await this.blindpay.updateBlockchainWalletDeclaration(
+        receiver.blindpayReceiverId,
+        remoteWallet.id,
+        declaration,
+      );
+      if (
+        !completeWalletDeclaration(updated) ||
+        !matchingRemoteWallet(
+          [updated],
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+          remoteWallet.id,
+        )
+      )
+        throw declarationRequired();
+    }
+    const bpWallet =
+      remoteWallet ??
+      (await this.blindpay.createBlockchainWallet(receiver.blindpayReceiverId, {
         name: dto.name ?? `Stellar wallet for ${receiver.name}`,
         network: this.provider.network,
         address: dto.stellarAddress,
-      },
-    );
+        ...declaration,
+      }));
+
+    if (
+      declaration &&
+      !remoteWallet &&
+      (!completeWalletDeclaration(bpWallet) ||
+        !matchingRemoteWallet(
+          [bpWallet],
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+        ))
+    ) {
+      throw declarationRequired();
+    }
 
     // `users.isOnboarded` NÃO é escrito aqui. Registrar a wallet é o último
     // passo que o usuário controla, mas o KYC ainda pode ser rejeitado depois —
@@ -319,7 +444,7 @@ export class RampService {
   async getOnrampQuote(dto: OnrampQuoteDto) {
     const receiver = await this.prisma.blindPayReceiver.findUnique({
       where: await legacyReceiverWhere(this.prisma, dto.userId),
-      select: { id: true, country: true },
+      select: { id: true, country: true, blindpayReceiverId: true },
     });
     if (!receiver) throw new NotFoundException('Receiver not found');
     const route = await this.capabilities.assertAvailable(
@@ -334,6 +459,13 @@ export class RampService {
       where: { id: dto.blockchainWalletId, receiverId: receiver.id },
     });
     if (!wallet) throw new NotFoundException('Blockchain wallet not found');
+    if (requiresWalletDeclaration(getRampRail(receiver.country).country))
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        wallet.address,
+        this.provider.network,
+        wallet.blindpayWalletId,
+      );
 
     const quote = await this.provider.payinQuoteForDto(
       getRampRail(receiver.country),
@@ -361,6 +493,13 @@ export class RampService {
       where: { id: dto.blockchainWalletId, receiverId: receiver.id },
     });
     if (!wallet) throw new NotFoundException('Blockchain wallet not found');
+    if (requiresWalletDeclaration(getRampRail(receiver.country).country))
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        wallet.address,
+        this.provider.network,
+        wallet.blindpayWalletId,
+      );
 
     const rail = getRampRail(receiver.country);
 
@@ -599,6 +738,13 @@ export class RampService {
       dto.coverFees ?? false,
     );
 
+    if (requiresWalletDeclaration(payoutRail.country))
+      await this.blindpay.assertWalletDeclaration(
+        receiver.blindpayReceiverId,
+        dto.senderWalletAddress,
+        this.provider.network,
+      );
+
     // Ensure the sender wallet has a USDB trustline before delegation.
     // Returns an unsigned XDR if the trustline is missing; null if already set up.
     const trustlineXdr = await this.provider.trustlineXdrIfMissing(
@@ -667,6 +813,17 @@ export class RampService {
     });
     if (!bankAccount) throw new NotFoundException('Bank account not found');
 
+    if (
+      requiresWalletDeclaration(
+        railForBankAccountType(bankAccount.type).country,
+      )
+    ) {
+      await this.assertStoredPixWithdrawalWallet(
+        txn.receiverId,
+        txn.senderWalletAddress,
+      );
+    }
+
     // Create a fresh quote (the previous one may have expired)
     const quote = await this.provider.payoutQuote(
       bankAccount.blindpayBankAccountId,
@@ -728,6 +885,16 @@ export class RampService {
       );
     }
 
+    if (
+      !txn.signedDelegationHash &&
+      requiresWalletDeclaration(findRailForRowCurrency(txn)?.country ?? '')
+    ) {
+      await this.assertStoredPixWithdrawalWallet(
+        txn.receiverId,
+        txn.senderWalletAddress,
+      );
+    }
+
     // User wallets are sponsored-reserve-only (0 spendable XLM) and can't pay
     // the Stellar network fee themselves. Wrap the user-signed delegation in
     // a Treasury-paid FeeBump before handing it to BlindPay — same pattern
@@ -786,6 +953,21 @@ export class RampService {
       sending,
       { status: RampStatus.PROCESSING, source: RampEventSource.APP },
       { blindpayPayoutId: payout.id },
+    );
+  }
+
+  private async assertStoredPixWithdrawalWallet(
+    receiverId: string,
+    address: string,
+  ) {
+    const receiver = await this.prisma.blindPayReceiver.findUnique({
+      where: { id: receiverId },
+    });
+    if (!receiver) throw declarationRequired();
+    await this.blindpay.assertWalletDeclaration(
+      receiver.blindpayReceiverId,
+      address,
+      this.provider.network,
     );
   }
 
