@@ -110,6 +110,25 @@ describe('RampService', () => {
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('rejects legacy KYC payload locally before calling BlindPay', async () => {
+      mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
+      await expect(
+        service.createReceiver({
+          userId: 'u1',
+          email: 'alice@example.com',
+          taxId: 'fake-cpf',
+          country: 'BR',
+        }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'BLINDPAY_KYC_PROFILE_REQUIRED',
+          fields: ['nationality', 'idDocNumber'],
+        },
+      });
+      expect(mockBlindPayService.createReceiver).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayReceiver.create).not.toHaveBeenCalled();
+    });
+
     it('creates receiver when none exists', async () => {
       mockPrisma.blindPayReceiver.findUnique.mockResolvedValue(null);
       mockBlindPayService.createReceiver.mockResolvedValue({ id: 'bp_r1' });
@@ -123,6 +142,16 @@ describe('RampService', () => {
       const result = await service.createReceiver({
         userId: 'u1',
         email: 'alice@example.com',
+        nationality: 'BR',
+        idDocNumber: 'TEST-DOC',
+        sourceOfFundsDocType: 'salary',
+        sourceOfWealth: 'salary_or_wages',
+        occupation: 'Employee',
+        estimatedAnnualRevenue: '0_99999',
+        accountPurpose: 'investment_purposes',
+        expectedMonthlyVolume: 'under_1k',
+        proofOfAddressDocType: 'UTILITY_BILL',
+        proofOfAddressDocFile: 'https://example.com/proof.pdf',
         firstName: 'Alice',
       });
       expect(result.blindpayReceiverId).toBe('bp_r1');
@@ -132,6 +161,16 @@ describe('RampService', () => {
           kyc_type: 'standard',
           email: 'alice@example.com',
           country: 'BR',
+          nationality: 'BR',
+          id_doc_number: 'TEST-DOC',
+          source_of_funds_doc_type: 'salary',
+          source_of_wealth: 'salary_or_wages',
+          occupation: 'Employee',
+          estimated_annual_revenue: '0_99999',
+          account_purpose: 'investment_purposes',
+          expected_monthly_volume: 'under_1k',
+          proof_of_address_doc_type: 'UTILITY_BILL',
+          proof_of_address_doc_file: 'https://example.com/proof.pdf',
         }),
       );
     });
@@ -149,6 +188,8 @@ describe('RampService', () => {
       await service.createReceiver({
         userId: 'u1',
         email: 'alice@example.com',
+        nationality: 'US',
+        idDocNumber: 'TEST-DOC',
         firstName: 'Alice',
         lastName: 'Silva',
       });
@@ -174,6 +215,8 @@ describe('RampService', () => {
       await service.createReceiver({
         userId: 'u1',
         email: 'alice@example.com',
+        nationality: 'US',
+        idDocNumber: 'TEST-DOC',
         firstName: 'Alice',
         lastName: 'Silva',
       });
@@ -194,6 +237,8 @@ describe('RampService', () => {
       await service.createReceiver({
         userId: 'u1',
         email: 'alice@example.com',
+        nationality: 'US',
+        idDocNumber: 'TEST-DOC',
         firstName: 'Alice',
         lastName: 'Silva',
       });
@@ -210,7 +255,12 @@ describe('RampService', () => {
       mockPrisma.user.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.createReceiver({ userId: 'u1', email: 'alice@example.com' }),
+        service.createReceiver({
+          userId: 'u1',
+          email: 'alice@example.com',
+          nationality: 'US',
+          idDocNumber: 'TEST-DOC',
+        }),
       ).rejects.toThrow(NotFoundException);
       expect(mockPrisma.blindPayReceiver.create).not.toHaveBeenCalled();
     });
