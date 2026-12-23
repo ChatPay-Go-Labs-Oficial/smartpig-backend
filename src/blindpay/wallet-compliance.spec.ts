@@ -115,6 +115,25 @@ describe('Pix wallet declarations', () => {
       ),
     ).toBeUndefined();
   });
+  it('accepts customer-scoped rows without a parent FK but rejects conflicting IDs', () => {
+    const scopedWallet = { ...wallet, customer_id: undefined };
+    const match = (candidate: BlindPayBlockchainWallet) =>
+      matchingRemoteWallet(
+        [candidate],
+        'customer',
+        'GADDRESS',
+        'stellar_testnet',
+        'wallet',
+      );
+    expect(match(scopedWallet)).toBe(scopedWallet);
+    expect(match({ ...scopedWallet, receiver_id: 'customer' })).toBeDefined();
+    expect(match({ ...scopedWallet, receiver_id: 'other' })).toBeUndefined();
+    expect(match({ ...wallet, receiver_id: 'other' })).toBeUndefined();
+    expect(match({ ...scopedWallet, id: 'other' })).toBeUndefined();
+    expect(match({ ...scopedWallet, address: 'GOTHER' })).toBeUndefined();
+    expect(match({ ...scopedWallet, network: 'stellar' })).toBeUndefined();
+    expect(match({ ...scopedWallet, id: '' })).toBeUndefined();
+  });
   it('never completes a partially supplied declaration', () => {
     expect(explicitOwnDeclaration({})).toBeUndefined();
     expect(() =>

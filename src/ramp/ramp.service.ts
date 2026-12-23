@@ -2,6 +2,7 @@ import {
   explicitOwnDeclaration,
   walletComplianceView,
   completeWalletDeclaration,
+  matchingRemoteWallet,
   declarationRequired,
   requiresWalletDeclaration,
 } from '../blindpay/wallet-compliance';
@@ -345,11 +346,13 @@ export class RampService {
           );
           if (
             !completeWalletDeclaration(updated) ||
-            (updated.customer_id ?? updated.receiver_id) !==
-              receiver.blindpayReceiverId ||
-            updated.address !== dto.stellarAddress ||
-            updated.network !== this.provider.network ||
-            updated.id !== existing.blindpayWalletId
+            !matchingRemoteWallet(
+              [updated],
+              receiver.blindpayReceiverId,
+              dto.stellarAddress,
+              this.provider.network,
+              existing.blindpayWalletId,
+            )
           )
             throw declarationRequired();
         }
@@ -382,11 +385,13 @@ export class RampService {
       );
       if (
         !completeWalletDeclaration(updated) ||
-        (updated.customer_id ?? updated.receiver_id) !==
-          receiver.blindpayReceiverId ||
-        updated.address !== dto.stellarAddress ||
-        updated.network !== this.provider.network ||
-        updated.id !== remoteWallet.id
+        !matchingRemoteWallet(
+          [updated],
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+          remoteWallet.id,
+        )
       )
         throw declarationRequired();
     }
@@ -403,10 +408,12 @@ export class RampService {
       declaration &&
       !remoteWallet &&
       (!completeWalletDeclaration(bpWallet) ||
-        (bpWallet.customer_id ?? bpWallet.receiver_id) !==
-          receiver.blindpayReceiverId ||
-        bpWallet.address !== dto.stellarAddress ||
-        bpWallet.network !== this.provider.network)
+        !matchingRemoteWallet(
+          [bpWallet],
+          receiver.blindpayReceiverId,
+          dto.stellarAddress,
+          this.provider.network,
+        ))
     ) {
       throw declarationRequired();
     }

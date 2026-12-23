@@ -15,4 +15,6 @@ Após 25/12/2026 00:00 America/Sao_Paulo (03:00 UTC), depositar e preparar ou en
 - Erro de bloqueio: HTTP 409, `BLINDPAY_WALLET_DECLARATION_REQUIRED`. Não registrar uma finalidade padrão.
 - Caso o reenvio de KYC exija reconstrução do customer no provedor, confirme novamente a carteira nova; não copie declarações inventadas.
 
+As respostas de GET/POST/PATCH de blockchain-wallets são vinculadas ao customer pelo caminho da requisição e podem omitir `customer_id` e `receiver_id` ([documentação](https://blindpay.com/docs/blockchain-wallets#response-fields), [mudança de API](https://blindpay.com/changelog/2026-06-04-customers-rename)). Aceitar esse formato apenas no escopo do customer autenticado, com rede, endereço e ID da carteira (quando conhecido) correspondentes; rejeitar qualquer vínculo explícito divergente. Antes de promover, confirmar esse formato com uma resposta real de staging redigida e homologar depósito e saque.
+
 Não há alteração de schema ou backfill de declarações. A resposta real do provedor é fonte de verdade; testes locais usam mocks. Homologar KYC e Pix com contas de teste autorizadas, junto com o mobile, antes de promover para produção. Nenhuma chamada real de criação/alteração ou movimentação financeira foi executada no desenvolvimento.

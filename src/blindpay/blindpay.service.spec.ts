@@ -140,6 +140,65 @@ describe('BlindPayService.createBlockchainWallet', () => {
   });
 });
 
+describe('BlindPayService.assertWalletDeclaration', () => {
+  const wallet = {
+    id: 'bw_1',
+    name: 'Stellar wallet',
+    network: 'stellar_testnet',
+    address: 'GABC',
+    is_account_abstraction: true,
+    is_self_custody: true,
+    owner_type: 'self_custody',
+    payin_purpose: 'transfer_between_own_accounts',
+    payout_purpose: 'investment_in_virtual_assets',
+  };
+  it('accepts the documented response from the exact customer URL with or without a known wallet ID', async () => {
+    const { service, http } = createService();
+    http.get = jest.fn().mockResolvedValue({ data: [wallet] });
+    // Payin uses its persisted provider wallet ID; payout uses its sender address.
+    await expect(
+      service.assertWalletDeclaration(
+        RECEIVER,
+        'GABC',
+        'stellar_testnet',
+        'bw_1',
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.assertWalletDeclaration(RECEIVER, 'GABC', 'stellar_testnet'),
+    ).resolves.toBeUndefined();
+    expect(http.get).toHaveBeenCalledTimes(2);
+    expect(http.get).toHaveBeenCalledWith(
+      `/instances/${INSTANCE}/customers/${RECEIVER}/blockchain-wallets`,
+    );
+  });
+  it.each([
+    { customer_id: 'different-customer' },
+    { receiver_id: 'different-customer' },
+    { customer_id: RECEIVER, receiver_id: 'different-customer' },
+    { address: 'GOTHER' },
+    { network: 'stellar' },
+    { id: 'bw_other' },
+    { payin_purpose: null },
+    { payout_purpose: null },
+  ])('rejects unsafe customer-scoped response %j', async (changes) => {
+    const { service, http } = createService();
+    http.get = jest
+      .fn()
+      .mockResolvedValue({ data: [{ ...wallet, ...changes }] });
+    await expect(
+      service.assertWalletDeclaration(
+        RECEIVER,
+        'GABC',
+        'stellar_testnet',
+        'bw_1',
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+    });
+  });
+});
+
 describe('BlindPayService.analyzeFile', () => {
   afterEach(() => jest.restoreAllMocks());
 

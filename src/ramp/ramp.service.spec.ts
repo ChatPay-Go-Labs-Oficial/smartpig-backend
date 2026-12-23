@@ -399,7 +399,6 @@ describe('RampService', () => {
     };
     const wallet = {
       id: 'bp_w1',
-      customer_id: 'bp_r1',
       address: 'GABC',
       network: 'stellar_testnet',
       owner_type: 'self_custody',
@@ -437,6 +436,67 @@ describe('RampService', () => {
       });
       expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
       expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
+    });
+    it('rejects an update response with a mismatched parent even under a customer-scoped URL', async () => {
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        payin_purpose: null,
+      });
+      mockBlindPayService.updateBlockchainWalletDeclaration.mockResolvedValueOnce(
+        {
+          ...wallet,
+          customer_id: 'bp_r1',
+          receiver_id: 'other',
+        },
+      );
+      await expect(
+        service.createBlockchainWallet(request),
+      ).rejects.toMatchObject({
+        response: { code: 'BLINDPAY_WALLET_DECLARATION_REQUIRED' },
+      });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).not.toHaveBeenCalled();
+    });
+    it('accepts a newly created wallet without a parent FK in the provider response', async () => {
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce(null);
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce(undefined);
+      mockBlindPayService.createBlockchainWallet.mockResolvedValueOnce(wallet);
+      mockPrisma.blindPayBlockchainWallet.create.mockResolvedValueOnce({
+        id: 'w1',
+      });
+      mockBlindPayService.createAssetTrustline.mockResolvedValueOnce(null);
+      await expect(
+        service.createBlockchainWallet(request),
+      ).resolves.toMatchObject({ id: 'w1' });
+      expect(mockPrisma.blindPayBlockchainWallet.create).toHaveBeenCalledWith({
+        data: {
+          receiverId: 'r1',
+          blindpayWalletId: 'bp_w1',
+          network: 'stellar_testnet',
+          address: 'GABC',
+        },
+      });
+    });
+    it('repairs and recovers a provider wallet without a local row or parent FK', async () => {
+      mockPrisma.blindPayBlockchainWallet.findFirst.mockResolvedValueOnce(null);
+      mockBlindPayService.findExternalWallet.mockResolvedValueOnce({
+        ...wallet,
+        payout_purpose: null,
+      });
+      mockBlindPayService.updateBlockchainWalletDeclaration.mockResolvedValueOnce(
+        wallet,
+      );
+      mockPrisma.blindPayBlockchainWallet.create.mockResolvedValueOnce({
+        id: 'w1',
+      });
+      mockBlindPayService.createAssetTrustline.mockResolvedValueOnce(null);
+      await expect(
+        service.createBlockchainWallet(request),
+      ).resolves.toMatchObject({ id: 'w1' });
+      expect(mockBlindPayService.createBlockchainWallet).not.toHaveBeenCalled();
+      expect(mockPrisma.blindPayBlockchainWallet.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ blindpayWalletId: 'bp_w1' }),
+      });
     });
     it('preserves complete declarations from dashboard, even if different from the request', async () => {
       mockBlindPayService.findExternalWallet.mockResolvedValueOnce({

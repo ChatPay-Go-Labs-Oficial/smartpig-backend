@@ -55,7 +55,11 @@ export function explicitOwnDeclaration(input: {
   };
 }
 
-/** A provider response must identify the same customer's wallet, network and address. */
+/**
+ * Only use with responses from /customers/{customerId}/blockchain-wallets.
+ * BlindPay scopes these resources by URL and may omit both parent ID fields.
+ * Any explicit parent ID, if present, must still match the requested customer.
+ */
 export function matchingRemoteWallet(
   wallets: BlindPayBlockchainWallet[],
   customerId: string,
@@ -65,7 +69,11 @@ export function matchingRemoteWallet(
 ): BlindPayBlockchainWallet | undefined {
   return wallets.find(
     (w) =>
-      (w.customer_id ?? w.receiver_id) === customerId &&
+      !!customerId &&
+      (w.customer_id === undefined || w.customer_id === customerId) &&
+      (w.receiver_id === undefined || w.receiver_id === customerId) &&
+      typeof w.id === 'string' &&
+      w.id.length > 0 &&
       w.address === address &&
       w.network === network &&
       (!walletId || w.id === walletId),
